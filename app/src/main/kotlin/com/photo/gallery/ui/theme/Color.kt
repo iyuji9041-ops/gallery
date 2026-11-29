@@ -2,13 +2,13 @@ package com.photo.gallery.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Bento Grid Theme Palette
-val BentoBg = Color(0xFF111318)
-val BentoSurface = Color(0xFF1C1B1F)
-val BentoSurfaceCard = Color(0xFF252429)
-val BentoSurfaceElevated = Color(0xFF2A292F)
-val BentoSurfaceHighlight = Color(0xFF313033)
-val BentoBorder = Color(0xFF44474E)
+// Gallery Dark Palette (AMOLED-friendly, clean photo presentation)
+val BentoBg = Color(0xFF0A0C10)
+val BentoSurface = Color(0xFF14171E)
+val BentoSurfaceCard = Color(0xFF1B1F28)
+val BentoSurfaceElevated = Color(0xFF222733)
+val BentoSurfaceHighlight = Color(0xFF2A303E)
+val BentoBorder = Color(0xFF2E3442)
 
 // Bento Accents
 val BentoAccent = Color(0xFFD0BCFF)

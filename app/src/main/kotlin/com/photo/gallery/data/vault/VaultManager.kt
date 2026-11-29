@@ -269,15 +269,20 @@ class VaultManager(
                 put(MediaStore.MediaColumns.DATE_MODIFIED, dateAddedSec)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     put(MediaStore.MediaColumns.DATE_TAKEN, dateTakenMs)
-                    val relPath = hiddenItem.relativeFolder?.takeIf { it.isNotBlank() }
-                        ?: if (isVideo) Environment.DIRECTORY_MOVIES + "/Restored" else Environment.DIRECTORY_PICTURES + "/Restored"
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, safeRelativePath(hiddenItem.relativeFolder, isVideo))
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
             }
 
-            val targetUri = context.contentResolver.insert(collectionUri, values)
-                ?: return@withContext Result.failure(IOException("Failed to create MediaStore entry"))
+            val targetUri = try {
+                context.contentResolver.insert(collectionUri, values)
+            } catch (e: IllegalArgumentException) {
+                // Folder rejected by MediaStore: retry once in the safe default folder.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    values.put(MediaStore.MediaColumns.RELATIVE_PATH, safeRelativePath(null, isVideo))
+                }
+                context.contentResolver.insert(collectionUri, values)
+            } ?: return@withContext Result.failure(IOException("Failed to create MediaStore entry"))
             createdUri = targetUri
 
             // Stream decrypted content directly into MediaStore OutputStream
@@ -313,14 +318,16 @@ class VaultManager(
                 context.contentResolver.update(targetUri, values, null, null)
             }
 
-            // Verify the restored file exists and has content before deleting vault file
+            // Verify the restored file has content before deleting the vault copy.
+            // NOTE: InputStream.available() is unreliable for MediaStore streams (can return 0),
+            // so use the real file size from the file descriptor instead. -1 means "unknown".
             val verifyLength = try {
-                context.contentResolver.openInputStream(targetUri)?.use { it.available().toLong() } ?: 0L
+                context.contentResolver.openFileDescriptor(targetUri, "r")?.use { it.statSize } ?: -1L
             } catch (e: Exception) {
-                0L
+                -1L
             }
 
-            if (verifyLength <= 0 && hiddenItem.size > 0) {
+            if (verifyLength == 0L && hiddenItem.size > 0) {
                 // Rollback
                 try {
                     context.contentResolver.delete(targetUri, null, null)
@@ -339,6 +346,20 @@ class VaultManager(
             }
             Result.failure(e)
         }
+    }
+
+    /**
+     * MediaStore only accepts certain top-level folders per collection
+     * (Images: DCIM, Pictures. Video: DCIM, Movies). Any other folder (Download,
+     * WhatsApp, etc.) throws IllegalArgumentException and made restore fail.
+     */
+    private fun safeRelativePath(original: String?, isVideo: Boolean): String {
+        val fallback = (if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES) + "/Restored/"
+        val clean = original?.trim()?.trimStart('/')?.takeIf { it.isNotBlank() } ?: return fallback
+        val root = clean.substringBefore('/')
+        val allowed = if (isVideo) setOf("DCIM", "Movies") else setOf("DCIM", "Pictures")
+        if (root !in allowed) return fallback
+        return if (clean.endsWith("/")) clean else "$clean/"
     }
 
     suspend fun deletePermanentlyFromVault(hiddenItem: HiddenMediaEntity): Boolean = withContext(Dispatchers.IO) {

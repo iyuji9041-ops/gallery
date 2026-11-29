@@ -1,6 +1,7 @@
 package com.photo.gallery.security.crypto
 
 import coil3.ImageLoader
+import coil3.Uri
 import coil3.decode.DataSource
 import coil3.decode.ImageSource
 import coil3.fetch.FetchResult
@@ -37,13 +38,7 @@ class EncryptedVaultFetcher(
             rawInput
         }
 
-        val mimeType = when {
-            file.name.endsWith(".png", true) -> "image/png"
-            file.name.endsWith(".webp", true) -> "image/webp"
-            file.name.endsWith(".mp4", true) -> "video/mp4"
-            file.name.endsWith(".mkv", true) -> "video/x-matroska"
-            else -> "image/jpeg"
-        }
+        val mimeType = mimeFromVaultName(file.name)
 
         return SourceFetchResult(
             source = ImageSource(
@@ -55,12 +50,46 @@ class EncryptedVaultFetcher(
         )
     }
 
-    class Factory(private val cryptoManager: VaultCryptoManager) : Fetcher.Factory<File> {
-        override fun create(data: File, options: Options, imageLoader: ImageLoader): Fetcher? {
-            if (data.absolutePath.contains("/vault/") && (cryptoManager.isEncryptedFile(data) || data.name.endsWith(".enc"))) {
-                return EncryptedVaultFetcher(data, options, cryptoManager)
+    /**
+     * IMPORTANT (Coil 3): a java.io.File or android.net.Uri model is converted to a coil3.Uri
+     * (scheme "file") by Coil's built-in mappers BEFORE fetchers are chosen. A Fetcher.Factory<File>
+     * is therefore never called and Coil reads the raw ciphertext -> black image.
+     * So this factory must match coil3.Uri with the file scheme and a path inside /vault/.
+     */
+    class Factory(private val cryptoManager: VaultCryptoManager) : Fetcher.Factory<Uri> {
+        override fun create(data: Uri, options: Options, imageLoader: ImageLoader): Fetcher? {
+            val file = vaultFileOrNull(data) ?: return null
+            if (cryptoManager.isEncryptedFile(file) || file.name.endsWith(".enc")) {
+                return EncryptedVaultFetcher(file, options, cryptoManager)
             }
             return null
+        }
+    }
+
+    companion object {
+        /** Returns the vault File for a coil3.Uri, or null if the Uri is not a vault file. */
+        internal fun vaultFileOrNull(data: Uri): File? {
+            if (data.scheme != "file") return null
+            val path = data.path ?: return null
+            if (!path.contains("/vault/")) return null
+            return File(path)
+        }
+
+        /** Vault files are named vault_<uuid>_<ext>.enc, so the real type comes from <ext>. */
+        internal fun mimeFromVaultName(name: String): String {
+            val ext = name.removeSuffix(".enc").substringAfterLast('_').lowercase()
+            return when (ext) {
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                "gif" -> "image/gif"
+                "heic", "heif" -> "image/heic"
+                "mp4", "m4v" -> "video/mp4"
+                "mkv" -> "video/x-matroska"
+                "webm" -> "video/webm"
+                "3gp" -> "video/3gpp"
+                "mov" -> "video/quicktime"
+                else -> "image/jpeg"
+            }
         }
     }
 }
@@ -69,15 +98,13 @@ class EncryptedVaultFetcher(
  * Custom Keyer for encrypted vault files:
  * Ensures memory cache keys invalidate when the vault locks or file changes.
  */
-class EncryptedVaultKeyer(private val cryptoManager: VaultCryptoManager) : Keyer<File> {
-    override fun key(data: File, options: Options): String? {
-        if (data.absolutePath.contains("/vault/")) {
-            return if (cryptoManager.isUnlocked) {
-                "vault_enc_${data.name}_${data.lastModified()}"
-            } else {
-                null
-            }
+class EncryptedVaultKeyer(private val cryptoManager: VaultCryptoManager) : Keyer<Uri> {
+    override fun key(data: Uri, options: Options): String? {
+        val file = EncryptedVaultFetcher.vaultFileOrNull(data) ?: return null
+        return if (cryptoManager.isUnlocked) {
+            "vault_enc_${file.name}_${file.lastModified()}"
+        } else {
+            null
         }
-        return null
     }
 }

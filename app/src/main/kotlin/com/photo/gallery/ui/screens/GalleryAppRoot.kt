@@ -7,6 +7,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -27,6 +29,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -48,12 +52,12 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldDefaults
-import com.photo.gallery.ui.theme.BentoTextTertiary
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,12 +85,45 @@ import com.photo.gallery.ui.theme.BentoTextSecondary
 import com.photo.gallery.ui.theme.BentoTextTertiary
 import com.photo.gallery.ui.viewmodel.GalleryTab
 import com.photo.gallery.ui.viewmodel.GalleryViewModel
+import kotlinx.coroutines.launch
+
+private val MAIN_PAGER_TABS = listOf(
+    GalleryTab.TIMELINE,
+    GalleryTab.ALBUMS,
+    GalleryTab.SETTINGS
+)
 
 @Composable
 fun GalleryAppRoot(viewModel: GalleryViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val pagerState = rememberPagerState(
+        initialPage = MAIN_PAGER_TABS.indexOf(uiState.currentTab).coerceAtLeast(0),
+        pageCount = { MAIN_PAGER_TABS.size }
+    )
+
+    // Keep pager aligned when tab changes programmatically (e.g. clicking an album or Back button)
+    LaunchedEffect(uiState.currentTab) {
+        val targetIndex = MAIN_PAGER_TABS.indexOf(uiState.currentTab)
+        if (targetIndex >= 0 && pagerState.currentPage != targetIndex) {
+            pagerState.animateScrollToPage(
+                page = targetIndex,
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+            )
+        }
+    }
+
+    // Keep ViewModel tab synced when user swipes HorizontalPager
+    LaunchedEffect(pagerState.settledPage, uiState.currentTab) {
+        if (uiState.currentTab != GalleryTab.VAULT) {
+            val settledTab = MAIN_PAGER_TABS.getOrNull(pagerState.settledPage)
+            if (settledTab != null && settledTab != uiState.currentTab) {
+                viewModel.selectTab(settledTab)
+            }
+        }
+    }
 
     // Scoped Storage Deletion IntentSender launcher (Android 11+)
     val intentSenderLauncher = rememberLauncherForActivityResult(
@@ -191,12 +228,17 @@ fun GalleryAppRoot(viewModel: GalleryViewModel) {
         topBar = {
             if (uiState.activeViewerItem == null && !uiState.isSlideshowActive && !uiState.isSelectionMode) {
                 BentoHeader(
+                    currentTab = uiState.currentTab,
+                    mediaCount = uiState.mediaItems.size,
+                    albumCount = uiState.albums.size,
                     onSearchClick = {
                         viewModel.selectTab(GalleryTab.TIMELINE)
                         viewModel.toggleSearchExpanded()
+                        scope.launch { pagerState.animateScrollToPage(0) }
                     },
                     onSecurityClick = {
                         viewModel.selectTab(GalleryTab.SETTINGS)
+                        scope.launch { pagerState.animateScrollToPage(2) }
                     },
                     isLocked = uiState.securitySettings.deletionLockEnabled
                 )
@@ -208,109 +250,129 @@ fun GalleryAppRoot(viewModel: GalleryViewModel) {
                 .fillMaxSize()
                 .padding(top = innerPadding.calculateTopPadding())
         ) {
-            when (uiState.currentTab) {
-                GalleryTab.TIMELINE -> {
-                    MainGridScreen(
-                        mediaItems = uiState.mediaItems,
-                        selectedAlbum = uiState.selectedAlbum,
-                        filter = uiState.filter,
-                        searchQuery = uiState.searchQuery,
-                        isSearchExpanded = uiState.isSearchExpanded,
-                        dateFilter = uiState.dateFilter,
-                        folderFilter = uiState.folderFilter,
-                        availableFolders = uiState.availableFolders,
-                        isSelectionMode = uiState.isSelectionMode,
-                        selectedItemIds = uiState.selectedItemIds,
-                        isLoading = uiState.isLoading,
-                        permissionState = uiState.permissionState,
-                        onRequestPermission = {
-                            val permissionsToRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                                listOf(
-                                    android.Manifest.permission.READ_MEDIA_IMAGES,
-                                    android.Manifest.permission.READ_MEDIA_VIDEO,
-                                    android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
-                                )
-                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                listOf(
-                                    android.Manifest.permission.READ_MEDIA_IMAGES,
-                                    android.Manifest.permission.READ_MEDIA_VIDEO
-                                )
-                            } else {
-                                listOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
-                            }
-                            permissionLauncher.launch(permissionsToRequest.toTypedArray())
-                        },
-                        onOpenSettings = {
-                            val intent = android.content.Intent(
-                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                android.net.Uri.fromParts("package", context.packageName, null)
+            if (uiState.currentTab == GalleryTab.VAULT) {
+                HiddenVaultScreen(
+                    isVaultUnlocked = uiState.isVaultUnlocked,
+                    hiddenItems = uiState.hiddenVaultItems,
+                    isMonitoringActive = uiState.isVaultEncrypted,
+                    onRequestUnlock = { viewModel.requestVaultUnlock() },
+                    onLockVault = { viewModel.lockVault() },
+                    onRestoreItem = { viewModel.restoreFromVault(it) },
+                    onDeleteItem = { viewModel.deleteFromVault(it) }
+                )
+            } else {
+                HorizontalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 2,
+                    userScrollEnabled = !uiState.isSelectionMode,
+                    modifier = Modifier.fillMaxSize()
+                ) { page ->
+                    when (MAIN_PAGER_TABS[page]) {
+                        GalleryTab.TIMELINE -> {
+                            MainGridScreen(
+                                mediaItems = uiState.mediaItems,
+                                selectedAlbum = uiState.selectedAlbum,
+                                filter = uiState.filter,
+                                searchQuery = uiState.searchQuery,
+                                isSearchExpanded = uiState.isSearchExpanded,
+                                dateFilter = uiState.dateFilter,
+                                folderFilter = uiState.folderFilter,
+                                availableFolders = uiState.availableFolders,
+                                isSelectionMode = uiState.isSelectionMode,
+                                selectedItemIds = uiState.selectedItemIds,
+                                isLoading = uiState.isLoading,
+                                permissionState = uiState.permissionState,
+                                onRequestPermission = {
+                                    val permissionsToRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                        listOf(
+                                            android.Manifest.permission.READ_MEDIA_IMAGES,
+                                            android.Manifest.permission.READ_MEDIA_VIDEO,
+                                            android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+                                        )
+                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        listOf(
+                                            android.Manifest.permission.READ_MEDIA_IMAGES,
+                                            android.Manifest.permission.READ_MEDIA_VIDEO
+                                        )
+                                    } else {
+                                        listOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                                    }
+                                    permissionLauncher.launch(permissionsToRequest.toTypedArray())
+                                },
+                                onOpenSettings = {
+                                    val intent = android.content.Intent(
+                                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        android.net.Uri.fromParts("package", context.packageName, null)
+                                    )
+                                    context.startActivity(intent)
+                                },
+                                onFilterChange = { viewModel.setFilter(it) },
+                                onSearchChange = { viewModel.setSearchQuery(it) },
+                                onToggleSearch = { viewModel.toggleSearchExpanded() },
+                                onDateFilterChange = { viewModel.setDateFilter(it) },
+                                onFolderFilterChange = { viewModel.setFolderFilter(it) },
+                                onClearAlbumFilter = { viewModel.selectAlbum(null) },
+                                onItemClick = { viewModel.openViewer(it) },
+                                onItemLongClick = { viewModel.enterSelectionMode(it.id) },
+                                onToggleSelectionMode = { if (it) viewModel.enterSelectionMode() else viewModel.exitSelectionMode() },
+                                onToggleItemSelection = { viewModel.toggleItemSelection(it) },
+                                onSelectAll = { viewModel.selectAll() },
+                                onDeselectAll = { viewModel.deselectAll() },
+                                onBulkLock = { viewModel.bulkLockSelected() },
+                                onBulkVault = { viewModel.bulkMoveToVault() },
+                                onBulkDelete = { viewModel.bulkDeleteSelected() },
+                                onBulkShare = {
+                                    val selectedItems = uiState.mediaItems.filter { m -> uiState.selectedItemIds.contains(m.id) }
+                                    com.photo.gallery.util.ShareHelper.shareMedia(context, selectedItems)
+                                },
+                                onStartSlideshow = { viewModel.startSlideshow() }
                             )
-                            context.startActivity(intent)
-                        },
-                        onFilterChange = { viewModel.setFilter(it) },
-                        onSearchChange = { viewModel.setSearchQuery(it) },
-                        onToggleSearch = { viewModel.toggleSearchExpanded() },
-                        onDateFilterChange = { viewModel.setDateFilter(it) },
-                        onFolderFilterChange = { viewModel.setFolderFilter(it) },
-                        onClearAlbumFilter = { viewModel.selectAlbum(null) },
-                        onItemClick = { viewModel.openViewer(it) },
-                        onItemLongClick = { viewModel.enterSelectionMode(it.id) },
-                        onToggleSelectionMode = { if (it) viewModel.enterSelectionMode() else viewModel.exitSelectionMode() },
-                        onToggleItemSelection = { viewModel.toggleItemSelection(it) },
-                        onSelectAll = { viewModel.selectAll() },
-                        onDeselectAll = { viewModel.deselectAll() },
-                        onBulkLock = { viewModel.bulkLockSelected() },
-                        onBulkVault = { viewModel.bulkMoveToVault() },
-                        onBulkDelete = { viewModel.bulkDeleteSelected() },
-                        onBulkShare = {
-                            val selectedItems = uiState.mediaItems.filter { m -> uiState.selectedItemIds.contains(m.id) }
-                            com.photo.gallery.util.ShareHelper.shareMedia(context, selectedItems)
-                        },
-                        onStartSlideshow = { viewModel.startSlideshow() }
-                    )
-                }
-                GalleryTab.ALBUMS -> {
-                    AlbumScreen(
-                        albums = uiState.albums,
-                        onAlbumClick = { albumName ->
-                            viewModel.selectAlbum(albumName)
-                            viewModel.selectTab(GalleryTab.TIMELINE)
-                        },
-                        onToggleAlbumLock = { albumName ->
-                            viewModel.toggleAlbumLock(albumName)
                         }
-                    )
-                }
-                GalleryTab.VAULT -> {
-                    HiddenVaultScreen(
-                        isVaultUnlocked = uiState.isVaultUnlocked,
-                        hiddenItems = uiState.hiddenVaultItems,
-                        isMonitoringActive = uiState.isVaultEncrypted,
-                        onRequestUnlock = { viewModel.requestVaultUnlock() },
-                        onLockVault = { viewModel.lockVault() },
-                        onRestoreItem = { viewModel.restoreFromVault(it) },
-                        onDeleteItem = { viewModel.deleteFromVault(it) }
-                    )
-                }
-                GalleryTab.SETTINGS -> {
-                    SettingsScreen(
-                        securitySettings = uiState.securitySettings,
-                        isBiometricAvailable = uiState.isBiometricAvailable,
-                        onSetPinClick = { viewModel.requestChangePin() },
-                        onToggleBiometrics = { viewModel.setBiometricsEnabled(it) },
-                        onToggleDeletionLock = { viewModel.requestToggleDeletionEngine(it) },
-                        onRequestChangeVaultCode = { viewModel.requestChangeVaultCode() },
-                        onToggleSecureModeAppWide = { viewModel.setSecureModeAppWide(it) },
-                        onSelectAutoLockDelay = { viewModel.setAutoLockDelay(it) }
-                    )
+                        GalleryTab.ALBUMS -> {
+                            AlbumScreen(
+                                albums = uiState.albums,
+                                onAlbumClick = { albumName ->
+                                    viewModel.selectAlbum(albumName)
+                                    viewModel.selectTab(GalleryTab.TIMELINE)
+                                },
+                                onToggleAlbumLock = { albumName ->
+                                    viewModel.toggleAlbumLock(albumName)
+                                }
+                            )
+                        }
+                        GalleryTab.SETTINGS -> {
+                            SettingsScreen(
+                                securitySettings = uiState.securitySettings,
+                                isBiometricAvailable = uiState.isBiometricAvailable,
+                                onSetPinClick = { viewModel.requestChangePin() },
+                                onToggleBiometrics = { viewModel.setBiometricsEnabled(it) },
+                                onToggleDeletionLock = { viewModel.requestToggleDeletionEngine(it) },
+                                onRequestChangeVaultCode = { viewModel.requestChangeVaultCode() },
+                                onToggleSecureModeAppWide = { viewModel.setSecureModeAppWide(it) },
+                                onSelectAutoLockDelay = { viewModel.setAutoLockDelay(it) }
+                            )
+                        }
+                        GalleryTab.VAULT -> Unit
+                    }
                 }
             }
 
-            // Floating Pill Navigation Bar (truly floating with transparent backdrop over content)
+            // Floating Pill Bottom Dock (styled after PhoneCursor with fast HorizontalPager switching)
             if (uiState.activeViewerItem == null && !uiState.isSlideshowActive && !uiState.isSelectionMode) {
                 PillNavigationBar(
                     currentTab = uiState.currentTab,
-                    onTabSelected = { viewModel.selectTab(it) },
+                    onTabSelected = { tab ->
+                        viewModel.selectTab(tab)
+                        val targetIndex = MAIN_PAGER_TABS.indexOf(tab)
+                        if (targetIndex >= 0) {
+                            scope.launch {
+                                pagerState.animateScrollToPage(
+                                    page = targetIndex,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                )
+                            }
+                        }
+                    },
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
             }
@@ -404,51 +466,64 @@ fun GalleryAppRoot(viewModel: GalleryViewModel) {
 }
 
 /**
- * Bento Header matching Design HTML:
- * Header with "Gallery" title, "PROTECTED BY VAULTCORE" uppercase tracking subtitle,
- * 48x48 rounded-full search button, and 48x48 rounded-full lock button.
+ * Clean Gallery Top App Bar:
+ * Dynamic title per tab ("Gallery", "Albums", "Security", "Private Vault")
+ * with subtle item count and compact circular action buttons.
  */
 @Composable
 fun BentoHeader(
+    currentTab: GalleryTab,
+    mediaCount: Int,
+    albumCount: Int,
     onSearchClick: () -> Unit,
     onSecurityClick: () -> Unit,
     isLocked: Boolean
 ) {
+    val title = when (currentTab) {
+        GalleryTab.TIMELINE -> "Gallery"
+        GalleryTab.ALBUMS -> "Albums"
+        GalleryTab.SETTINGS -> "Security"
+        GalleryTab.VAULT -> "Hidden Vault"
+    }
+    val subtitle = when (currentTab) {
+        GalleryTab.TIMELINE -> if (mediaCount > 0) "$mediaCount photos & videos" else "All media"
+        GalleryTab.ALBUMS -> if (albumCount > 0) "$albumCount folders" else "Collections"
+        GalleryTab.SETTINGS -> if (isLocked) "Deletion Lock active" else "Privacy & Vault"
+        GalleryTab.VAULT -> "Encrypted local storage"
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(BentoBg)
             .statusBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column {
             Text(
-                text = "Gallery",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.SemiBold,
+                text = title,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
                 color = BentoTextPrimary,
-                letterSpacing = (-0.5).sp
+                letterSpacing = (-0.3).sp
             )
             Text(
-                text = "PROTECTED BY VAULTCORE",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
                 color = BentoTextSecondary,
-                letterSpacing = 2.sp,
-                fontSize = 10.sp
+                fontSize = 12.sp
             )
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            // Search button: 48x48 rounded-full bg-[#1C1B1F] border border-[#44474E]
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
                     .background(BentoSurface)
-                    .border(1.dp, BentoBorder, CircleShape)
+                    .border(1.dp, BentoBorder.copy(alpha = 0.7f), CircleShape)
                     .clickable { onSearchClick() }
                     .testTag("bento_header_search_btn"),
                 contentAlignment = Alignment.Center
@@ -457,16 +532,20 @@ fun BentoHeader(
                     imageVector = Icons.Default.Search,
                     contentDescription = "Search",
                     tint = BentoTextPrimary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
 
-            // Security Lock button: 48x48 rounded-full bg-[#D0BCFF] text-[#381E72]
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
-                    .background(BentoAccent)
+                    .background(if (isLocked) BentoAccentSubtle else BentoSurface)
+                    .border(
+                        width = 1.dp,
+                        color = if (isLocked) BentoAccent.copy(alpha = 0.6f) else BentoBorder.copy(alpha = 0.7f),
+                        shape = CircleShape
+                    )
                     .clickable { onSecurityClick() }
                     .testTag("bento_header_lock_btn"),
                 contentAlignment = Alignment.Center
@@ -474,8 +553,8 @@ fun BentoHeader(
                 Icon(
                     imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
                     contentDescription = "Security Settings",
-                    tint = BentoAccentContainer,
-                    modifier = Modifier.size(20.dp)
+                    tint = if (isLocked) BentoAccent else BentoTextSecondary,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

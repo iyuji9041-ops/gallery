@@ -99,6 +99,67 @@ import com.photo.gallery.ui.theme.BentoTextTertiary
 import com.photo.gallery.ui.viewmodel.DateFilterPeriod
 import com.photo.gallery.ui.viewmodel.MediaFilter
 import com.photo.gallery.ui.viewmodel.StoragePermissionState
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+private data class DateMediaSection(
+    val title: String,
+    val items: List<MediaItem>
+)
+
+private fun groupMediaByDate(items: List<MediaItem>): List<DateMediaSection> {
+    if (items.isEmpty()) return emptyList()
+    val nowCal = Calendar.getInstance()
+    val currentYear = nowCal.get(Calendar.YEAR)
+    val todayDayOfYear = nowCal.get(Calendar.DAY_OF_YEAR)
+
+    val yesterdayCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+    val yesterdayYear = yesterdayCal.get(Calendar.YEAR)
+    val yesterdayDayOfYear = yesterdayCal.get(Calendar.DAY_OF_YEAR)
+
+    val sameYearFormat = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
+    val olderYearFormat = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
+    val itemCal = Calendar.getInstance()
+
+    val grouped = LinkedHashMap<String, MutableList<MediaItem>>()
+    for (item in items) {
+        val timestampMs = when {
+            item.dateTaken > 0L -> item.dateTaken
+            item.dateAdded > 0L -> item.dateAdded * 1000L
+            else -> 0L
+        }
+        val label = if (timestampMs <= 0L) {
+            "Other"
+        } else {
+            itemCal.timeInMillis = timestampMs
+            val year = itemCal.get(Calendar.YEAR)
+            val day = itemCal.get(Calendar.DAY_OF_YEAR)
+            when {
+                year == currentYear && day == todayDayOfYear -> "Today"
+                year == yesterdayYear && day == yesterdayDayOfYear -> "Yesterday"
+                year == currentYear -> sameYearFormat.format(Date(timestampMs))
+                else -> olderYearFormat.format(Date(timestampMs))
+            }
+        }
+        grouped.getOrPut(label) { mutableListOf() }.add(item)
+    }
+    return grouped.entries.map { DateMediaSection(it.key, it.value) }
+}
+
+private fun formatVideoDuration(durationMs: Long): String {
+    if (durationMs <= 0L) return ""
+    val totalSeconds = durationMs / 1000L
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%d:%02d", minutes, seconds)
+    }
+}
 
 /**
  * Main media grid adhering strictly to the Bento Grid design theme:
@@ -220,49 +281,49 @@ fun MainGridScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                     }
 
-                    // Media Type Chips + Date/Folder Filter Toggle + Slideshow launch
-                    Row(
+                    // Media Type Chips + Date/Folder Filter + Slideshow + Select in a clean scrollable Gallery strip
+                    LazyRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Media Type Chips (Pill Bento Style)
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.weight(1f, fill = false)
-                        ) {
+                        item {
                             FilterChipItem(
                                 label = "All",
                                 selected = filter == MediaFilter.ALL,
                                 onClick = { onFilterChange(MediaFilter.ALL) }
                             )
+                        }
+                        item {
                             FilterChipItem(
                                 label = "Photos",
                                 selected = filter == MediaFilter.PHOTOS,
                                 onClick = { onFilterChange(MediaFilter.PHOTOS) }
                             )
+                        }
+                        item {
                             FilterChipItem(
                                 label = "Videos",
                                 selected = filter == MediaFilter.VIDEOS,
                                 onClick = { onFilterChange(MediaFilter.VIDEOS) }
                             )
+                        }
+                        item {
                             FilterChipItem(
                                 label = "Locked",
                                 selected = filter == MediaFilter.LOCKED,
                                 onClick = { onFilterChange(MediaFilter.LOCKED) }
                             )
                         }
-
-                        // Right Action Buttons: Filter expander & Slideshow
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            // Date/Folder Filter Toggle Button
+                        item {
+                            // Date/Folder Filter Toggle Pill
                             Box(
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(if (isFilterPanelExpanded || dateFilter != DateFilterPeriod.ALL || folderFilter != null) BentoAccentSubtle else BentoSurface)
                                     .border(1.dp, if (dateFilter != DateFilterPeriod.ALL || folderFilter != null) BentoAccent else BentoBorder, CircleShape)
                                     .clickable { isFilterPanelExpanded = !isFilterPanelExpanded }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 11.dp, vertical = 7.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -277,20 +338,21 @@ fun MainGridScreen(
                                     Text(
                                         text = if (dateFilter != DateFilterPeriod.ALL) dateFilter.label else "Filter",
                                         fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = if (dateFilter != DateFilterPeriod.ALL || folderFilter != null) BentoAccent else BentoTextSecondary
                                     )
                                 }
                             }
-
-                            // Start Slideshow Button
+                        }
+                        item {
+                            // Start Slideshow Pill
                             Box(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(BentoSurfaceCard)
+                                    .background(BentoSurface)
                                     .border(1.dp, BentoBorder, CircleShape)
                                     .clickable { onStartSlideshow() }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 11.dp, vertical = 7.dp)
                                     .testTag("gallery_slideshow_button")
                             ) {
                                 Row(
@@ -306,10 +368,93 @@ fun MainGridScreen(
                                     Text(
                                         text = "Slideshow",
                                         fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = BentoTextPrimary
                                     )
                                 }
+                            }
+                        }
+                        item {
+                            // Quick Multi-Select Pill
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(BentoSurface)
+                                    .border(1.dp, BentoBorder, CircleShape)
+                                    .clickable { onToggleSelectionMode(true) }
+                                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.SelectAll,
+                                        contentDescription = "Select items",
+                                        tint = BentoTextSecondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Select",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = BentoTextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Active Album Filter Pill Banner
+                    if (selectedAlbum != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(BentoSurfaceCard)
+                                .border(1.dp, BentoBorder.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Folder,
+                                    contentDescription = null,
+                                    tint = BentoAccent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = selectedAlbum,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = BentoTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "• ${mediaItems.size}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = BentoTextSecondary
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(BentoAccentSubtle)
+                                    .clickable { onClearAlbumFilter() }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "All Photos",
+                                    color = BentoAccent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
@@ -538,61 +683,76 @@ fun MainGridScreen(
                     }
                 }
             } else {
-                // Bento Vertical Grid
+                val dateSections = remember(mediaItems) { groupMediaByDate(mediaItems) }
+
+                // Authentic Date-Grouped Gallery Grid
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
                     contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 4.dp,
-                        bottom = if (isSelectionMode) 100.dp else 96.dp
+                        start = 4.dp,
+                        end = 4.dp,
+                        top = 2.dp,
+                        bottom = if (isSelectionMode) 110.dp else 108.dp
                     ),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("media_lazy_grid")
                 ) {
-                    // Bento Hero Card (Full Width Span, shown when not in selection mode)
-                    if (!isSelectionMode) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            BentoHeroCard(
-                                mediaCount = mediaItems.size,
-                                selectedAlbum = selectedAlbum,
-                                coverUri = mediaItems.firstOrNull()?.uri,
-                                onClearAlbumFilter = onClearAlbumFilter,
-                                onStartSlideshow = onStartSlideshow,
-                                onEnterSelection = { onToggleSelectionMode(true) }
+                    dateSections.forEach { section ->
+                        item(
+                            key = "header_${section.title}",
+                            span = { GridItemSpan(maxLineSpan) },
+                            contentType = "date_header"
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = section.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = BentoTextPrimary
+                                )
+                                Text(
+                                    text = "${section.items.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = BentoTextTertiary
+                                )
+                            }
+                        }
+
+                        items(
+                            items = section.items,
+                            key = { it.id },
+                            contentType = { if (it.isVideo) "video" else "photo" }
+                        ) { item ->
+                            val isSelected = selectedItemIds.contains(item.id)
+                            BentoMediaThumbnailItem(
+                                item = item,
+                                isSelectionMode = isSelectionMode,
+                                isSelected = isSelected,
+                                onClick = {
+                                    if (isSelectionMode) {
+                                        onToggleItemSelection(item.id)
+                                    } else {
+                                        onItemClick(item)
+                                    }
+                                },
+                                onLongClick = {
+                                    if (!isSelectionMode) {
+                                        onItemLongClick(item)
+                                    } else {
+                                        onToggleItemSelection(item.id)
+                                    }
+                                }
                             )
                         }
-                    }
-
-                    // Grid of Media Thumbnails
-                    items(
-                        items = mediaItems,
-                        key = { it.id },
-                        contentType = { if (it.isVideo) "video" else "photo" }
-                    ) { item ->
-                        val isSelected = selectedItemIds.contains(item.id)
-                        BentoMediaThumbnailItem(
-                            item = item,
-                            isSelectionMode = isSelectionMode,
-                            isSelected = isSelected,
-                            onClick = {
-                                if (isSelectionMode) {
-                                    onToggleItemSelection(item.id)
-                                } else {
-                                    onItemClick(item)
-                                }
-                            },
-                            onLongClick = {
-                                if (!isSelectionMode) {
-                                    onItemLongClick(item)
-                                } else {
-                                    onToggleItemSelection(item.id)
-                                }
-                            }
-                        )
                     }
                 }
             }
@@ -784,178 +944,6 @@ private fun BulkActionButton(
     }
 }
 
-/**
- * Bento Grid Featured Hero Card
- */
-@Composable
-fun BentoHeroCard(
-    mediaCount: Int,
-    selectedAlbum: String?,
-    coverUri: android.net.Uri?,
-    onClearAlbumFilter: () -> Unit,
-    onStartSlideshow: () -> Unit,
-    onEnterSelection: () -> Unit
-) {
-    val context = LocalContext.current
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(180.dp)
-            .clip(RoundedCornerShape(28.dp))
-            .background(BentoSurface)
-            .border(1.dp, BentoBorder, RoundedCornerShape(28.dp))
-            .testTag("bento_hero_card")
-    ) {
-        // Background photo preview with dark gradient
-        if (coverUri != null) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(coverUri)
-                    .size(600, 300)
-                    .scale(Scale.FILL)
-                    .precision(Precision.INEXACT)
-                    .crossfade(true)
-                    .build(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        // Gradient overlay
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color(0x88111318),
-                            Color(0xEE111318)
-                        )
-                    )
-                )
-        )
-
-        // Top Actions Row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp)
-                .align(Alignment.TopStart),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // "Select" button to enter multi-select
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(BentoSurface.copy(alpha = 0.85f))
-                    .border(1.dp, BentoBorder, CircleShape)
-                    .clickable { onEnterSelection() }
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = "Select items",
-                        tint = BentoTextPrimary,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    Text("Select", color = BentoTextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-
-            // DELETION LOCK badge (Bento Design Pill)
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(BentoAccent)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Shield,
-                        contentDescription = null,
-                        tint = BentoAccentContainer,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = "DELETION LOCK",
-                        color = BentoAccentContainer,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.5.sp
-                    )
-                }
-            }
-        }
-
-        // Bottom Details & Quick Slideshow Action
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomStart)
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Bottom
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = selectedAlbum ?: "Recent Memories",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "$mediaCount items • Protected by VaultCore",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = BentoTextSecondary
-                    )
-                    if (selectedAlbum != null) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(BentoAccentSubtle)
-                                .clickable { onClearAlbumFilter() }
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text("Clear", color = BentoAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            // Quick Slideshow Play FAB on Hero card
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(BentoAccent)
-                    .clickable { onStartSlideshow() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = "Start Slideshow",
-                    tint = BentoAccentContainer,
-                    modifier = Modifier.size(26.dp)
-                )
-            }
-        }
-    }
-}
-
 @Composable
 private fun FilterChipItem(
     label: String,
@@ -989,8 +977,8 @@ private fun FilterChipItem(
 }
 
 /**
- * Thumbnail cell with Bento rounded-[24dp] styling, Coil downsampling,
- * long-press multi-select, and Deletion Lock badges.
+ * Clean Gallery thumbnail cell with subtle 6.dp corners, Coil downsampling,
+ * long-press multi-select, formatted video duration badge, and Deletion Lock badge.
  */
 @Composable
 fun BentoMediaThumbnailItem(
@@ -1006,12 +994,18 @@ fun BentoMediaThumbnailItem(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(BentoSurfaceCard)
-            .border(
-                width = if (isSelected) 2.5.dp else 1.dp,
-                color = if (isSelected) BentoAccent else BentoBorder,
-                shape = RoundedCornerShape(24.dp)
+            .then(
+                if (isSelected) {
+                    Modifier.border(
+                        width = 2.5.dp,
+                        color = BentoAccent,
+                        shape = RoundedCornerShape(6.dp)
+                    )
+                } else {
+                    Modifier
+                }
             )
             .pointerInput(isSelectionMode, isSelected) {
                 detectTapGestures(
@@ -1024,8 +1018,7 @@ fun BentoMediaThumbnailItem(
         AsyncImage(
             model = ImageRequest.Builder(context)
                 .data(item.uri)
-                // Memory safe downsampling
-                .size(280, 280)
+                .size(300, 300)
                 .scale(Scale.FILL)
                 .precision(Precision.INEXACT)
                 .crossfade(true)
@@ -1035,31 +1028,26 @@ fun BentoMediaThumbnailItem(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Bottom subtle gradient overlay
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp)
-                .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f))
-                    )
-                )
-        )
+        if (isSelected) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(BentoAccent.copy(alpha = 0.18f))
+            )
+        }
 
         // Selection Checkbox Badge (Top-Start)
         if (isSelectionMode) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(8.dp)
-                    .size(24.dp)
+                    .padding(6.dp)
+                    .size(22.dp)
                     .clip(CircleShape)
-                    .background(if (isSelected) BentoAccent else Color.Black.copy(alpha = 0.45f))
+                    .background(if (isSelected) BentoAccent else Color.Black.copy(alpha = 0.5f))
                     .border(
                         1.5.dp,
-                        if (isSelected) BentoAccent else Color.White.copy(alpha = 0.8f),
+                        if (isSelected) BentoAccent else Color.White.copy(alpha = 0.85f),
                         CircleShape
                     ),
                 contentAlignment = Alignment.Center
@@ -1069,46 +1057,56 @@ fun BentoMediaThumbnailItem(
                         imageVector = Icons.Default.Check,
                         contentDescription = "Selected",
                         tint = BentoAccentContainer,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                 }
             }
         }
 
-        // Deletion Lock Indicator (Bento Theme Pill Badge)
+        // Deletion Lock Indicator
         if (item.isLocked) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(8.dp)
+                    .padding(6.dp)
                     .clip(CircleShape)
-                    .background(BentoAccent)
-                    .padding(horizontal = 7.dp, vertical = 4.dp)
+                    .background(Color.Black.copy(alpha = 0.6f))
+                    .padding(5.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Lock,
-                        contentDescription = "Locked",
-                        tint = BentoAccentContainer,
-                        modifier = Modifier.size(11.dp)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = "Locked",
+                    tint = BentoAccent,
+                    modifier = Modifier.size(11.dp)
+                )
             }
         }
 
-        // Video Indicator
+        // Video Duration & Play Badge (Bottom-End, standard Gallery style)
         if (item.isVideo) {
-            Box(
+            val durationLabel = remember(item.durationMs) { formatVideoDuration(item.durationMs) }
+            Row(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(8.dp)
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = "Video",
-                        tint = BentoTextPrimary,
-                        modifier = Modifier.size(16.dp)
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "Video",
+                    tint = Color.White,
+                    modifier = Modifier.size(12.dp)
+                )
+                if (durationLabel.isNotEmpty()) {
+                    Text(
+                        text = durationLabel,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }

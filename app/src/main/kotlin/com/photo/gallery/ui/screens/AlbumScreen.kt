@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
@@ -29,8 +28,6 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Screenshot
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,20 +53,16 @@ import coil3.size.Scale
 import com.photo.gallery.data.model.AlbumItem
 import com.photo.gallery.ui.theme.BentoAccent
 import com.photo.gallery.ui.theme.BentoAccentContainer
-import com.photo.gallery.ui.theme.BentoAccentSubtle
 import com.photo.gallery.ui.theme.BentoBg
 import com.photo.gallery.ui.theme.BentoBorder
-import com.photo.gallery.ui.theme.BentoSurface
 import com.photo.gallery.ui.theme.BentoSurfaceCard
-import com.photo.gallery.ui.theme.BentoSurfaceElevated
 import com.photo.gallery.ui.theme.BentoTextPrimary
 import com.photo.gallery.ui.theme.BentoTextSecondary
 import com.photo.gallery.ui.theme.BentoTextTertiary
 
 /**
- * Albums Screen rendered with the Bento Grid design theme:
- * Distinct rounded-28dp cards, #252429 background, subtle #44474E borders,
- * lavender indicators, and Deletion Lock controls.
+ * Albums Screen rendered in clean Android Gallery 3-column layout:
+ * Crisp square cover thumbnails with 14.dp corners, album title & item count below.
  */
 @Composable
 fun AlbumScreen(
@@ -83,43 +76,6 @@ fun AlbumScreen(
             .background(BentoBg)
             .testTag("album_screen")
     ) {
-        // Top Subtitle Section
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(BentoAccentSubtle),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Folder,
-                    contentDescription = null,
-                    tint = BentoAccent,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column {
-                Text(
-                    text = "Albums & Collections",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = BentoTextPrimary
-                )
-                Text(
-                    text = "${albums.size} organized directories",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = BentoTextSecondary
-                )
-            }
-        }
-
         if (albums.isEmpty()) {
             Box(
                 modifier = Modifier.fillMaxSize(),
@@ -129,10 +85,10 @@ fun AlbumScreen(
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(3), // was 2 - user requested Xiaomi-Gallery-style 3-column density
-                contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 110.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                columns = GridCells.Fixed(3),
+                contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 108.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(albums, key = { it.name }) { album ->
@@ -147,10 +103,6 @@ fun AlbumScreen(
     }
 }
 
-/**
- * Bento Album Card matching Design HTML:
- * rounded-[28px] bg-[#252429] border border-[#44474E] p-4 flex flex-col justify-between
- */
 @Composable
 private fun BentoAlbumCard(
     album: AlbumItem,
@@ -159,123 +111,123 @@ private fun BentoAlbumCard(
 ) {
     val context = LocalContext.current
 
-    Card(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(28.dp))
-            .border(
-                width = 1.dp,
-                color = if (album.isLocked) BentoAccent else BentoBorder,
-                shape = RoundedCornerShape(28.dp)
-            )
+            .clip(RoundedCornerShape(14.dp))
             .clickable { onClick() }
-            .testTag("album_card_${album.name}"),
-        colors = CardDefaults.cardColors(containerColor = BentoSurfaceCard)
+            .testTag("album_card_${album.name}")
     ) {
-        Column {
-            // Album Cover
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1.15f)
-                    .background(BentoSurface)
-            ) {
-                if (album.coverUri != null) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(album.coverUri)
-                            .size(320, 320)
-                            .scale(Scale.FILL)
-                            .precision(Precision.INEXACT)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = album.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = when {
-                                album.name.contains("Camera", ignoreCase = true) -> Icons.Default.CameraAlt
-                                album.name.contains("Screenshot", ignoreCase = true) -> Icons.Default.Screenshot
-                                album.name.contains("Download", ignoreCase = true) -> Icons.Default.Download
-                                else -> Icons.Default.Folder
-                            },
-                            contentDescription = null,
-                            tint = BentoTextTertiary,
-                            modifier = Modifier.size(40.dp)
-                        )
-                    }
-                }
-
-                // Top right Lock Toggle Pill
-                IconButton(
-                    onClick = onToggleLock,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(if (album.isLocked) BentoAccent else Color.Black.copy(alpha = 0.6f))
-                        .testTag("album_lock_toggle_${album.name}")
+        // Album Cover Thumbnail
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(BentoSurfaceCard)
+                .border(
+                    width = if (album.isLocked) 1.5.dp else 0.5.dp,
+                    color = if (album.isLocked) BentoAccent else BentoBorder.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(14.dp)
+                )
+        ) {
+            if (album.coverUri != null) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(album.coverUri)
+                        .size(320, 320)
+                        .scale(Scale.FILL)
+                        .precision(Precision.INEXACT)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = album.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (album.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                        contentDescription = if (album.isLocked) "Unlock Album" else "Lock Album",
-                        tint = if (album.isLocked) BentoAccentContainer else BentoTextSecondary,
-                        modifier = Modifier.size(16.dp)
+                        imageVector = when {
+                            album.name.contains("Camera", ignoreCase = true) -> Icons.Default.CameraAlt
+                            album.name.contains("Screenshot", ignoreCase = true) -> Icons.Default.Screenshot
+                            album.name.contains("Download", ignoreCase = true) -> Icons.Default.Download
+                            else -> Icons.Default.Folder
+                        },
+                        contentDescription = null,
+                        tint = BentoTextTertiary,
+                        modifier = Modifier.size(36.dp)
                     )
                 }
+            }
 
-                // Gradient
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))
-                            )
-                        )
+            // Subtle top-right lock toggle button
+            IconButton(
+                onClick = onToggleLock,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(if (album.isLocked) BentoAccent else Color.Black.copy(alpha = 0.55f))
+                    .testTag("album_lock_toggle_${album.name}")
+            ) {
+                Icon(
+                    imageVector = if (album.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                    contentDescription = if (album.isLocked) "Unlock Album" else "Lock Album",
+                    tint = if (album.isLocked) BentoAccentContainer else Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.size(14.dp)
                 )
             }
 
-            // Album Info
-            Column(modifier = Modifier.padding(14.dp)) {
-                Text(
-                    text = album.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = BentoTextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${album.itemCount} Photos",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = BentoTextSecondary
-                    )
-                    if (album.isLocked) {
-                        Text(
-                            text = "LOCKED",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = BentoAccent,
-                            letterSpacing = 0.5.sp
+            // Subtle bottom gradient for polish
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f))
                         )
-                    }
-                }
+                    )
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = album.name,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = BentoTextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp)
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "${album.itemCount} items",
+                fontSize = 11.sp,
+                color = BentoTextSecondary,
+                maxLines = 1
+            )
+            if (album.isLocked) {
+                Text(
+                    text = "LOCKED",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = BentoAccent
+                )
             }
         }
     }
