@@ -27,5 +27,6 @@ data class HiddenMediaEntity(
     val dateHidden: Long = System.currentTimeMillis(),
     val isEncrypted: Boolean = true,
     val relativeFolder: String? = null,
-    val dateTaken: Long = 0L
+    val dateTaken: Long = 0L,
+    val thumbnailVaultPath: String? = null
 )

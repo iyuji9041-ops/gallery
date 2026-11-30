@@ -142,6 +142,10 @@ class SecurityRepository(
         vaultManager.reconcileVault()
     }
 
+    suspend fun ensureVideoThumbnail(hiddenItem: HiddenMediaEntity): String? {
+        return vaultManager.ensureVideoThumbnail(hiddenItem)
+    }
+
     suspend fun migrateLegacyVaultFiles(onProgress: ((Int, Int) -> Unit)? = null) {
         vaultManager.cryptoManager.migrateLegacyVaultFiles(
             vaultDir = vaultManager.vaultDirectory,

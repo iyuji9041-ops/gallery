@@ -320,7 +320,7 @@ fun AuthenticationDialog(
                 }
 
                 KeypadGrid(
-                    isBiometricAvailable = isBiometricAvailable && hasPinSet && reason != AuthReason.SET_PIN && !isLockedOut,
+                    isBiometricAvailable = isBiometricAvailable && biometricsEnabled && hasPinSet && reason != AuthReason.SET_PIN && !isLockedOut,
                     onNumberClick = onNumberClick,
                     onBackspace = onBackspace,
                     onBiometricClick = {

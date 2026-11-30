@@ -64,4 +64,7 @@ interface SecurityDao {
 
     @Query("SELECT * FROM hidden_media")
     suspend fun getAllHiddenList(): List<HiddenMediaEntity>
+
+    @Query("UPDATE hidden_media SET thumbnailVaultPath = :thumbnailPath WHERE id = :id")
+    suspend fun updateThumbnailPath(id: Long, thumbnailPath: String?)
 }

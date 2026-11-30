@@ -39,6 +39,23 @@ class RoomDatabaseMigrationTest {
         assertTrue("Expected dateTaken column added", executedSql.any { it.contains("ADD COLUMN `dateTaken`") })
     }
 
+    @Test
+    fun testMigration3To4AddsThumbnailVaultPathColumn() {
+        val migration = AppDatabase.MIGRATION_3_4
+        assertEquals(3, migration.startVersion)
+        assertEquals(4, migration.endVersion)
+
+        val executedSql = mutableListOf<String>()
+        val dbProxy = createMockDb(executedSql)
+
+        migration.migrate(dbProxy)
+
+        assertTrue(
+            "Expected thumbnailVaultPath column added",
+            executedSql.any { it.contains("ADD COLUMN `thumbnailVaultPath`") }
+        )
+    }
+
     private fun createMockDb(executedSql: MutableList<String>): SupportSQLiteDatabase {
         return Proxy.newProxyInstance(
             SupportSQLiteDatabase::class.java.classLoader,

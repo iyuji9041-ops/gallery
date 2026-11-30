@@ -55,15 +55,18 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -98,13 +101,21 @@ fun GalleryAppRoot(viewModel: GalleryViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(
         initialPage = MAIN_PAGER_TABS.indexOf(uiState.currentTab).coerceAtLeast(0),
         pageCount = { MAIN_PAGER_TABS.size }
     )
+    var pillHeightPx by remember { mutableIntStateOf(0) }
+    val navBarBottomPx = WindowInsets.navigationBars.getBottom(density)
+    val bottomContentPadding = computePillBottomPadding(
+        measuredPillHeightPx = pillHeightPx,
+        navBarBottomPx = navBarBottomPx,
+        density = density
+    )
 
-    // Keep pager aligned when tab changes programmatically (e.g. clicking an album or Back button)
+    // Keep pager aligned when tab changes programmatically (e.g. dock tap, album click, Back button)
     LaunchedEffect(uiState.currentTab) {
         val targetIndex = MAIN_PAGER_TABS.indexOf(uiState.currentTab)
         if (targetIndex >= 0 && pagerState.currentPage != targetIndex) {
@@ -115,14 +126,18 @@ fun GalleryAppRoot(viewModel: GalleryViewModel) {
         }
     }
 
-    // Keep ViewModel tab synced when user swipes HorizontalPager
-    LaunchedEffect(pagerState.settledPage, uiState.currentTab) {
-        if (uiState.currentTab != GalleryTab.VAULT) {
-            val settledTab = MAIN_PAGER_TABS.getOrNull(pagerState.settledPage)
-            if (settledTab != null && settledTab != uiState.currentTab) {
-                viewModel.selectTab(settledTab)
+    // Only sync ViewModel when the pager actually settles on a new page from a swipe,
+    // never on intermediate frames during a programmatic scroll after tapping the pill dock.
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }
+            .collect { settledPage ->
+                if (!pagerState.isScrollInProgress && uiState.currentTab != GalleryTab.VAULT) {
+                    val settledTab = MAIN_PAGER_TABS.getOrNull(settledPage)
+                    if (settledTab != null && settledTab != uiState.currentTab) {
+                        viewModel.selectTab(settledTab)
+                    }
+                }
             }
-        }
     }
 
     // Scoped Storage Deletion IntentSender launcher (Android 11+)
@@ -255,6 +270,7 @@ fun GalleryAppRoot(viewModel: GalleryViewModel) {
                     isVaultUnlocked = uiState.isVaultUnlocked,
                     hiddenItems = uiState.hiddenVaultItems,
                     isMonitoringActive = uiState.isVaultEncrypted,
+                    bottomContentPadding = bottomContentPadding,
                     onRequestUnlock = { viewModel.requestVaultUnlock() },
                     onLockVault = { viewModel.lockVault() },
                     onRestoreItem = { viewModel.restoreFromVault(it) },
@@ -282,6 +298,7 @@ fun GalleryAppRoot(viewModel: GalleryViewModel) {
                                 selectedItemIds = uiState.selectedItemIds,
                                 isLoading = uiState.isLoading,
                                 permissionState = uiState.permissionState,
+                                bottomContentPadding = bottomContentPadding,
                                 onRequestPermission = {
                                     val permissionsToRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                                         listOf(
@@ -331,6 +348,7 @@ fun GalleryAppRoot(viewModel: GalleryViewModel) {
                         GalleryTab.ALBUMS -> {
                             AlbumScreen(
                                 albums = uiState.albums,
+                                bottomContentPadding = bottomContentPadding,
                                 onAlbumClick = { albumName ->
                                     viewModel.selectAlbum(albumName)
                                     viewModel.selectTab(GalleryTab.TIMELINE)
@@ -344,6 +362,7 @@ fun GalleryAppRoot(viewModel: GalleryViewModel) {
                             SettingsScreen(
                                 securitySettings = uiState.securitySettings,
                                 isBiometricAvailable = uiState.isBiometricAvailable,
+                                bottomContentPadding = bottomContentPadding,
                                 onSetPinClick = { viewModel.requestChangePin() },
                                 onToggleBiometrics = { viewModel.setBiometricsEnabled(it) },
                                 onToggleDeletionLock = { viewModel.requestToggleDeletionEngine(it) },
@@ -373,6 +392,7 @@ fun GalleryAppRoot(viewModel: GalleryViewModel) {
                             }
                         }
                     },
+                    onPillHeightMeasured = { measuredPx -> pillHeightPx = measuredPx },
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
             }

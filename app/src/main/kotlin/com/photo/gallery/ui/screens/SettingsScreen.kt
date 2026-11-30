@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.photo.gallery.data.local.AutoLockDelay
@@ -72,6 +73,7 @@ import com.photo.gallery.ui.theme.BentoTextTertiary
 fun SettingsScreen(
     securitySettings: SecuritySettings,
     isBiometricAvailable: Boolean,
+    bottomContentPadding: Dp = 110.dp,
     onSetPinClick: () -> Unit,
     onToggleBiometrics: (Boolean) -> Unit,
     onToggleDeletionLock: (Boolean) -> Unit,
@@ -430,7 +432,7 @@ fun SettingsScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(110.dp))
+            Spacer(modifier = Modifier.height(bottomContentPadding))
         }
     }
 }

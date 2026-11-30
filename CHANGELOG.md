@@ -2,6 +2,41 @@
 
 All notable changes to Secure Gallery are documented in this file.
 
+## [Unreleased] - Security Hardening, UI Polish & Reliability Fixes
+
+### Fixed
+- **Pill Navigation Dock Tap & Biometric Album Unlock**:
+  - Fixed `GalleryAppRoot` `LaunchedEffect` race condition where tapping the floating pill dock reverted the tab before `HorizontalPager` finished animating.
+  - Fixed `GalleryViewModel.onBiometricAuthSuccess` clearing `authDialogState` before `onAuthSuccess` could read `targetAlbum`/`targetItems`, which caused fingerprint authentication to fail silently when unlocking locked albums (while PIN worked).
+  - Biometric authentication now leaves `authDialogState` intact for `onAuthSuccess` and only unlocks the vault master key for `AuthReason.UNLOCK_VAULT`.
+- **Reboot-Resilient PIN Lockout (`SecurityPreferences.kt` / `PinLockoutPolicy`)**:
+  - **Root Cause**: Lockout previously persisted only `SystemClock.elapsedRealtime()`, which resets to 0 on reboot and left users locked out for the old device uptime.
+  - **Fix**: Persisted `(elapsedRealtime, wallClock, Settings.Global.BOOT_COUNT, lockoutDurationSeconds)`. Same-boot evaluations use `elapsedRealtime()` (preventing wall-clock tampering), while post-reboot evaluations use wall clock clamped to `[0, storedDuration]` (max 30 minutes).
+- **Eliminated Silent Downgrade to Plaintext `.sw` Key Files (`VaultCryptoManager.kt` / `SecurityPreferences.kt`)**:
+  - **Root Cause**: Keystore exceptions silently fell back to writing raw 32-byte `.sw` key files on disk.
+  - **Fix**: Injected `VaultKeyProvider` / `PinMacKeyProvider` abstractions so software keys exist strictly in memory for JVM unit tests. On real devices, Keystore failures retry once, refuse to enable/open the vault with a clear error, and never write key bytes to disk. Existing `.sw` installs automatically unwrap, re-wrap with Keystore, verify, and securely wipe the `.sw` file.
+- **Dynamic Pill Bar Bottom Padding (`PillNavigationBar.kt`, `GalleryAppRoot.kt`, All Screens)**:
+  - **Root Cause**: Screens hardcoded `108.dp`–`110.dp` bottom padding regardless of navigation bar insets (gesture vs 3-button) or font scaling.
+  - **Fix**: Measured the real pill surface height via `onSizeChanged` and combined it with `WindowInsets.navigationBars` plus an extra gap across `MainGridScreen`, `AlbumScreen`, `HiddenVaultScreen`, and `SettingsScreen`.
+- **Encrypted Vault Video Thumbnails (`VaultManager.kt`, `HiddenMediaEntity.kt`, `AppDatabase.kt`, `HiddenVaultScreen.kt`)**:
+  - **Root Cause**: Coil's `VideoFrameDecoder` requires random access and failed on `EncryptedVaultFetcher`'s non-seekable streaming source, leaving vault video thumbnails black.
+  - **Fix**: Added `thumbnailVaultPath` (`MIGRATION_3_4`), extracts and encrypts video thumbnails in memory via `MediaMetadataRetriever` on vault import, lazily generates encrypted thumbnails for existing vault videos via an in-memory seekable `MediaDataSource` (`SeekableByteChannel`), and deletes/reconciles companion thumbnails alongside the video without ever writing plaintext to disk.
+- **ProcessLifecycleOwner Observer Leak (`GalleryViewModel.kt`)**:
+  - **Root Cause**: `setupAutoLockLifecycleObserver` added an anonymous `DefaultLifecycleObserver` without storing or removing it.
+  - **Fix**: Stored `autoLockObserver` reference and removed it in `onCleared()` alongside `mediaObserver` cleanup and job cancellation.
+- **Vault Restore & Coil 3 Fetcher Fixes (`VaultManager.kt`, `EncryptedVaultFetcher.kt`)**:
+  - Added `safeRelativePath` fallback for `Download/` and `WhatsApp/` folders and `ParcelFileDescriptor.statSize` verification during restore.
+  - Switched `EncryptedVaultFetcher.Factory` and `EncryptedVaultKeyer` to `coil3.Uri` (`file` scheme inside `/vault/`) with `.enc` MIME resolution.
+
+### Changed
+- **PhoneCursor-Style Floating Pill Dock & Authentic Gallery UI**:
+  - Updated `PillNavigationBar` to a compact animated pill dock paired with `HorizontalPager(beyondViewportPageCount = 2)` for fast tab switching.
+  - Replaced the dashboard hero card and heavily bordered rounded thumbnails in `MainGridScreen` and `AlbumScreen` with a date-grouped, tight 3-column gallery grid and video duration badges.
+
+### Added
+- Regression & security tests in `PinLockoutTest`, `VaultCryptoTest`, `RoomDatabaseMigrationTest`, `VaultRegressionTest`, and `VaultInstrumentedTest`.
+- Updated `SECURITY.md` with honest Keystore/PIN threat-model boundaries, reboot lockout rules, and no-disk-key guarantees.
+
 ## [1.3.0] - Floating Pill Navigation, New Launcher Icon & Architecture Guide
 
 ### Added

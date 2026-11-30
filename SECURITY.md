@@ -1,7 +1,7 @@
-# VaultCore Security Model & Architecture (Phase 2)
+# VaultCore Security Model & Architecture
 
 ## 1. Overview
-The Gallery application implements **VaultCore**, a defense-in-depth security architecture designed to safeguard private media, prevent accidental or unauthorized deletion, and secure files at rest using authenticated streaming cryptography.
+The Gallery application implements **VaultCore**, a local privacy and encryption architecture designed to safeguard hidden media, prevent accidental or unauthorized deletions inside the app, and encrypt vault files at rest using authenticated streaming cryptography.
 
 ---
 
@@ -10,9 +10,10 @@ The Gallery application implements **VaultCore**, a defense-in-depth security ar
 ### 2.1 Encryption at Rest (Tink Streaming AEAD)
 - **Algorithm**: `AesGcmHkdfStreaming` (Tink Subtle streaming AEAD).
 - **Cipher Suite**: AES-256 in Galois/Counter Mode (GCM) with HMAC-SHA256 Key Derivation Function (HKDF).
-- **Segment Size**: 64 KB (65,536 bytes) chunks. Each segment is individually authenticated with a 128-bit authentication tag and counter-based nonce, providing strong protection against block-reordering and chunk-swapping attacks.
-- **Header**: Each vault file begins with an 8-byte magic identifier (`VLT1`) followed by the Tink streaming AEAD header (salt, segment count).
-- **Random Access & Seeking**: Supported via `SeekableByteChannel` decrypters, allowing Media3 ExoPlayer to seek arbitrary video positions without buffering whole files or saving plaintext to disk.
+- **Segment Size**: 64 KB (65,536 bytes) chunks. Each segment is individually authenticated with a 128-bit authentication tag and counter-based nonce, protecting against block-reordering and chunk-swapping attacks.
+- **Header**: Each vault file begins with the 4-byte magic identifier `VLT1` followed by the Tink streaming AEAD header (salt, segment metadata).
+- **Random Access & Seeking**: Supported via `SeekableByteChannel` decrypters (`EncryptedMedia3DataSource` for ExoPlayer playback and `SeekableVaultMediaDataSource` for lazy video thumbnail extraction) without writing decrypted files to disk.
+- **Video Thumbnails**: Video thumbnails are extracted in memory, JPEG-compressed, and stored encrypted as companion `.enc` files (`thumbnailVaultPath`) inside the vault.
 
 ### 2.2 Key Hierarchy & Keystore Binding
 ```
@@ -24,7 +25,7 @@ The Gallery application implements **VaultCore**, a defense-in-depth security ar
                        |                             |
                        v                             v
            [gallery_vault_kek]            [gallery_vault_biometric_kek]
-          (Hardware AES-256-GCM)          (Auth-per-use, StrongBox)
+        (Hardware AES-256-GCM, no PIN)    (Auth-per-use, StrongBox/TEE)
                        |                             |
                        +--------------+--------------+
                                       |
@@ -36,32 +37,34 @@ The Gallery application implements **VaultCore**, a defense-in-depth security ar
                          [AesGcmHkdfStreaming AEAD]
                                       |
                                       v
-                             [Encrypted Vault Files]
+                    [Encrypted Vault Media & Thumbnails]
 ```
 - **Master Key**: A random 256-bit key generated per installation using `SecureRandom`. It is never hardcoded.
-- **Hardware Wrapping**:
-  - The master key is wrapped using an Android Keystore key (`gallery_vault_kek`) with StrongBox backing where available (fallback to default hardware TEE).
-  - When Biometrics are enabled, the master key is also wrapped using `gallery_vault_biometric_kek` (`setUserAuthenticationRequired(true)`, `AUTH_BIOMETRIC_STRONG`, `setInvalidatedByBiometricEnrollment(true)`).
+- **No Disk Key Storage**: **No raw key material is ever written to disk.** Software key providers exist strictly in memory for JVM unit tests (`VaultKeyProvider` / `PinMacKeyProvider` abstractions). On devices, Android Keystore is mandatory: if Keystore fails, the app retries once and then surfaces an error while refusing to enable or open the vault. Legacy `.sw` software-key files from older versions are unwrapped, re-wrapped under the Keystore key, verified, and securely wiped from disk.
+- **Honest Keystore vs. PIN Relationship**:
+  - The vault master key is wrapped by an Android Keystore key (`gallery_vault_kek`) that **does not itself require the PIN** (`setUserAuthenticationRequired` is not bound to the app PIN).
+  - When Biometrics are enabled, an additional biometric-wrapped copy (`master.bio.enc`) uses `gallery_vault_biometric_kek` (`setUserAuthenticationRequired(true)`, `AUTH_BIOMETRIC_STRONG`, `setInvalidatedByBiometricEnrollment(true)`).
+  - Consequently, the **PIN and biometrics act as an access gate enforced inside the application**. Encryption at rest protects against copying vault files off storage, cloud/local backups, or other non-root apps reading files—**not** against a rooted attacker or memory/Keystore instrumentation while the app runs on a compromised device.
 - **Volatile In-Memory Lifecycle**:
-  - Decrypted master key material lives strictly in memory while the vault is actively unlocked.
-  - On vault lock, background timeout, tab change, or application termination, all master key byte arrays are zeroed out (`Arrays.fill(bytes, 0)`).
+  - Decrypted master key bytes live only in memory while the vault is unlocked and are zeroed (`Arrays.fill(bytes, 0)`) on vault lock, background timeout, or tab exit.
 
-### 2.3 Master PIN Protection & Attempt Limiting
-- **KDF**: `PBKDF2WithHmacSHA256` with **100,000 iterations** and random 16-byte salt.
-- **Hardware Keystore Binding**: The derived PBKDF2 token is signed using an Android Keystore HMAC-SHA256 key (`gallery_pin_mac_key`). Offline brute-force attacks against stolen application preferences cannot compute valid tokens without the physical device's Keystore.
-- **Constant-Time Comparison**: Evaluated using `MessageDigest.isEqual` to eliminate timing side-channel attacks.
-- **Exponential Backoff Lockout**:
+### 2.3 Master PIN Protection & Reboot-Resilient Lockout
+- **KDF**: `PBKDF2WithHmacSHA256` with **100,000 iterations** and a random 16-byte salt.
+- **Hardware Keystore Binding**: The PBKDF2 output is signed with an Android Keystore HMAC-SHA256 key (`gallery_pin_mac_key`). No key bytes are written to disk.
+- **Constant-Time Comparison**: Evaluated using `MessageDigest.isEqual`.
+- **Exponential Backoff Lockout & Reboot Rules**:
   - Attempts 1–4: Standard retry prompt.
   - Attempt 5: 30-second lockout.
   - Attempt 6: 1-minute lockout.
   - Attempt 7: 5-minute lockout.
-  - Attempts 8+: 30-minute lockout.
-  - Lockout tracking uses `SystemClock.elapsedRealtime()`, rendering attacks that manipulate the device wall clock ineffective.
+  - Attempts 8+: 30-minute (1,800-second) maximum lockout.
+  - Lockout state stores `(elapsedRealtime expiry, wall-clock expiry, Settings.Global.BOOT_COUNT, lockout duration in seconds)`.
+  - **Same boot session** (`BOOT_COUNT` unchanged): Remaining time is computed from monotonic `SystemClock.elapsedRealtime()`, so changing the device wall clock forward or backward cannot shorten or bypass an active lockout.
+  - **After a reboot** (`BOOT_COUNT` changed): Because `elapsedRealtime()` resets to zero on reboot, remaining time is computed from the wall clock and **clamped between 0 and the stored lockout duration (never more than 30 minutes)**.
 
 ### 2.4 Vault Secret Search-Bar Code
-- Stored exclusively as a PBKDF2 cryptographic hash with random salt.
+- Stored exclusively as a salted PBKDF2 cryptographic hash (10,000 iterations) in DataStore.
 - Never displayed or retrievable in plaintext.
-- The onboarding tutorial prompts users to configure their own custom secret phrase.
 
 ---
 
@@ -70,32 +73,24 @@ The Gallery application implements **VaultCore**, a defense-in-depth security ar
 | Threat Vector | Mitigation |
 |---|---|
 | **Cloud / Local Backups** | `allowBackup="false"`, with explicit `backup_rules.xml` and `data_extraction_rules.xml` excluding all domains (`root`, `file`, `database`, `sharedpref`, `external`). |
-| **External File Managers / USB** | Vault files reside exclusively in internal `context.filesDir/vault`. External storage (`getExternalFilesDir`) is completely disabled. |
-| **Plaintext Disk / Cache Leaks** | Image thumbnails and video streams decode directly into memory via custom Coil `EncryptedVaultFetcher` and Media3 `EncryptedMedia3DataSource`. Disk caching for vault items is disabled. |
-| **Memory Persistence** | Memory cache is flushed (`imageLoader.memoryCache.clear()`) and master key bytes are zeroed immediately upon locking. |
-| **Screenshots & Recents Previews** | `WindowManager.LayoutParams.FLAG_SECURE` is dynamically applied whenever the vault or a locked photo is displayed, with an optional toggle for app-wide protection. |
-| **Background Exposure** | `ProcessLifecycleOwner` observer automatically locks the vault immediately or after configurable timeouts (30s / 1 min). |
+| **External File Managers / USB** | Vault files and encrypted thumbnails reside exclusively in internal `context.filesDir/vault` with a `.nomedia` marker. |
+| **Plaintext Disk / Cache Leaks** | Images and video thumbnails decode directly in memory via Coil's `EncryptedVaultFetcher`; videos stream via Media3 `EncryptedMedia3DataSource` and extract thumbnails via `MediaDataSource` (`SeekableByteChannel`). No decrypted media or thumbnail is written to disk. |
+| **Memory Persistence** | Coil memory cache is cleared and master key bytes are zeroed immediately upon locking. |
+| **Screenshots & Recents Previews** | `WindowManager.LayoutParams.FLAG_SECURE` is dynamically applied whenever the vault or a locked item is on-screen, with an optional app-wide toggle. |
+| **Background Exposure** | `ProcessLifecycleOwner` observer automatically locks the vault immediately or after configurable timeouts (30s / 1 min) and is cleanly removed in `ViewModel.onCleared()`. |
 
 ---
 
 ## 4. Threat Model & Boundaries
 
 ### 4.1 What IS Protected
-1. **Device Theft / Lost Device (Vault Locked)**:
-   - All vault files are encrypted with AES-256-GCM. Without the device Keystore and PIN/biometric release, data cannot be extracted.
-2. **Offline Data Extraction**:
-   - Extracting the database or DataStore preferences from disk does not allow brute-forcing the PIN due to hardware Keystore HMAC binding.
-3. **Malicious Installed Applications**:
-   - Standard sandbox boundaries and internal storage isolation prevent non-root apps from reading files in `context.filesDir/vault`.
-4. **Casual Screen Snooping & Recents**:
-   - `FLAG_SECURE` prevents Android system snapshots in the app switcher and blocks screen recording / screenshot tools.
-5. **Unauthorized Deletions Inside App**:
-   - Deletion Lock requires PIN or biometric verification before any protected media or albums can be deleted.
+1. **Copying Files / Offline File Theft**: Encrypted vault media and encrypted thumbnails cannot be decoded without the device's Android Keystore.
+2. **Cloud & Local Backups**: Excluded via manifest and backup/extraction rules.
+3. **Other Unprivileged Apps**: Isolated inside app-private internal storage (`context.filesDir/vault`).
+4. **Casual Screen Snooping & Recents**: Blocked via `FLAG_SECURE`.
+5. **Unauthorized Actions Inside the App**: PIN + biometric access gate and Deletion Lock protect vault access, album/item unlocking, and in-app deletion.
 
 ### 4.2 What IS NOT Protected (Out of Scope)
-1. **Rooted Device with Vault Unlocked in Memory**:
-   - A process running as `root` or an attached debugger (e.g. Frida) on a rooted device can inspect the application's volatile heap memory while the vault is actively unlocked and read decrypted frames or key material.
-2. **External File Deletion Outside the Gallery App**:
-   - Deletion Lock protects files deleted *within* this gallery application. Other apps with system-level storage permissions (such as Google Files or desktop MTP file transfer) can delete files directly from shared storage (`/sdcard/DCIM/`).
-3. **Hardware-Level Compromise / Key Extraction**:
-   - Devices with compromised TEE hardware or unpatched bootloader vulnerabilities that allow raw memory dumps of secure hardware enclaves.
+1. **Rooted Device / Runtime Memory & Keystore Instrumentation**: Because `gallery_vault_kek` does not require the PIN at the hardware Keystore level, a `root` attacker or debugger running while the app is executing (or able to invoke the app's Keystore alias on a compromised device) can bypass the in-app PIN/biometric gate or read decrypted memory.
+2. **External File Deletion Outside the App**: Deletion Lock only gates deletions initiated inside this gallery app; file managers or MTP transfers can still delete public shared-storage files.
+3. **Hardware-Level Key Extraction**: Compromised TEE hardware or unlocked-bootloader attacks against secure enclaves.

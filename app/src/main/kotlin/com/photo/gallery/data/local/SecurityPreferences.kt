@@ -2,6 +2,7 @@ package com.photo.gallery.data.local
 
 import android.content.Context
 import android.os.SystemClock
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.datastore.core.DataStore
@@ -15,7 +16,6 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import java.io.File
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -59,11 +59,131 @@ data class SecuritySettings(
     val lockoutSecondsRemaining: Int = 0
 )
 
-class SecurityPreferences(private val context: Context) {
+/**
+ * Injectable clock and boot counter so PIN lockout logic is deterministic and unit-testable
+ * across reboots and wall-clock manipulation.
+ */
+interface LockoutClock {
+    fun elapsedRealtimeMs(): Long
+    fun wallClockMs(): Long
+    fun bootCount(): Int
+}
+
+class AndroidLockoutClock(private val context: Context) : LockoutClock {
+    override fun elapsedRealtimeMs(): Long = SystemClock.elapsedRealtime()
+    override fun wallClockMs(): Long = System.currentTimeMillis()
+    override fun bootCount(): Int {
+        return try {
+            Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        } catch (_: Throwable) {
+            -1
+        }
+    }
+}
+
+data class LockoutSnapshot(
+    val untilElapsedMs: Long,
+    val untilWallMs: Long,
+    val storedBootCount: Int,
+    val durationSec: Int
+)
+
+object PinLockoutPolicy {
+    const val MAX_LOCKOUT_SECONDS = 1800 // 30 minutes
+
+    fun lockoutDurationForFailures(failures: Int): Int {
+        return when {
+            failures >= 8 -> MAX_LOCKOUT_SECONDS
+            failures == 7 -> 300
+            failures == 6 -> 60
+            failures == 5 -> 30
+            else -> 0
+        }
+    }
+
+    fun createLockout(durationSec: Int, clock: LockoutClock): LockoutSnapshot {
+        val clampedDurationSec = durationSec.coerceIn(0, MAX_LOCKOUT_SECONDS)
+        val durationMs = clampedDurationSec * 1000L
+        return LockoutSnapshot(
+            untilElapsedMs = clock.elapsedRealtimeMs() + durationMs,
+            untilWallMs = clock.wallClockMs() + durationMs,
+            storedBootCount = clock.bootCount(),
+            durationSec = clampedDurationSec
+        )
+    }
+
+    /**
+     * Evaluates remaining lockout seconds:
+     * - Same boot session (boot count unchanged): uses monotonic elapsedRealtime, so wall-clock
+     *   changes cannot shorten or bypass the lockout.
+     * - After a reboot (boot count changed): uses wall clock and clamps between 0 and the stored
+     *   lockout duration (never more than 30 minutes).
+     */
+    fun computeRemainingSeconds(snapshot: LockoutSnapshot, clock: LockoutClock): Int {
+        if (snapshot.durationSec <= 0) return 0
+        val maxDurationMs = snapshot.durationSec.coerceIn(0, MAX_LOCKOUT_SECONDS) * 1000L
+        val currentBootCount = clock.bootCount()
+        val sameBoot = snapshot.storedBootCount >= 0 &&
+            currentBootCount >= 0 &&
+            snapshot.storedBootCount == currentBootCount
+
+        val remainingMs = if (sameBoot) {
+            (snapshot.untilElapsedMs - clock.elapsedRealtimeMs()).coerceIn(0L, maxDurationMs)
+        } else {
+            (snapshot.untilWallMs - clock.wallClockMs()).coerceIn(0L, maxDurationMs)
+        }
+        return if (remainingMs > 0L) ((remainingMs + 999L) / 1000L).toInt() else 0
+    }
+}
+
+interface PinMacKeyProvider {
+    fun getOrCreatePinHmacKey(): SecretKey
+}
+
+class AndroidKeystorePinMacKeyProvider : PinMacKeyProvider {
+    override fun getOrCreatePinHmacKey(): SecretKey {
+        var lastError: Exception? = null
+        repeat(2) {
+            try {
+                val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+                if (!keyStore.containsAlias(PIN_HMAC_KEY_ALIAS)) {
+                    val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, ANDROID_KEYSTORE)
+                    val builder = KeyGenParameterSpec.Builder(
+                        PIN_HMAC_KEY_ALIAS,
+                        KeyProperties.PURPOSE_SIGN
+                    )
+                    keyGen.init(builder.build())
+                    keyGen.generateKey()
+                }
+                return (keyStore.getEntry(PIN_HMAC_KEY_ALIAS, null) as KeyStore.SecretKeyEntry).secretKey
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw SecurityException("Android KeyStore PIN HMAC key unavailable", lastError)
+    }
 
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val PIN_HMAC_KEY_ALIAS = "gallery_pin_mac_key"
+    }
+}
+
+/** In-memory software HMAC key provider strictly for JVM unit tests. Never writes to disk. */
+class InMemoryTestPinMacKeyProvider(
+    keyBytes: ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
+) : PinMacKeyProvider {
+    private val key: SecretKey = SecretKeySpec(keyBytes.copyOf(), "HmacSHA256")
+    override fun getOrCreatePinHmacKey(): SecretKey = key
+}
+
+class SecurityPreferences(
+    private val context: Context,
+    private val clock: LockoutClock = AndroidLockoutClock(context),
+    private val pinKeyProvider: PinMacKeyProvider = AndroidKeystorePinMacKeyProvider()
+) {
+
+    companion object {
         private const val PBKDF2_ITERATIONS = 100_000
         private const val PBKDF2_KEY_LENGTH = 256
         private const val LOCKOUT_THRESHOLD_1 = 5
@@ -74,6 +194,9 @@ class SecurityPreferences(private val context: Context) {
         private val KEY_PIN_LENGTH = intPreferencesKey("pin_length")
         private val KEY_FAILED_PIN_ATTEMPTS = intPreferencesKey("failed_pin_attempts")
         private val KEY_LOCKOUT_UNTIL_ELAPSED_MS = longPreferencesKey("lockout_until_elapsed_ms")
+        private val KEY_LOCKOUT_UNTIL_WALL_MS = longPreferencesKey("lockout_until_wall_ms")
+        private val KEY_LOCKOUT_BOOT_COUNT = intPreferencesKey("lockout_boot_count")
+        private val KEY_LOCKOUT_DURATION_SEC = intPreferencesKey("lockout_duration_sec")
 
         private val KEY_BIOMETRICS_ENABLED = booleanPreferencesKey("biometrics_enabled")
         private val KEY_DELETION_LOCK_ENABLED = booleanPreferencesKey("deletion_lock_enabled")
@@ -87,14 +210,21 @@ class SecurityPreferences(private val context: Context) {
 
     private val secureRandom = SecureRandom()
 
+    private fun readLockoutSnapshot(prefs: Preferences): LockoutSnapshot {
+        return LockoutSnapshot(
+            untilElapsedMs = prefs[KEY_LOCKOUT_UNTIL_ELAPSED_MS] ?: 0L,
+            untilWallMs = prefs[KEY_LOCKOUT_UNTIL_WALL_MS] ?: 0L,
+            storedBootCount = prefs[KEY_LOCKOUT_BOOT_COUNT] ?: -1,
+            durationSec = prefs[KEY_LOCKOUT_DURATION_SEC] ?: 0
+        )
+    }
+
     val securitySettings: Flow<SecuritySettings> = context.dataStore.data.map { prefs ->
         val hash = prefs[KEY_PIN_HASH]
         val pinLen = prefs[KEY_PIN_LENGTH] ?: 4
         val codeHash = prefs[KEY_VAULT_CODE_HASH]
-        val lockoutUntil = prefs[KEY_LOCKOUT_UNTIL_ELAPSED_MS] ?: 0L
-        val now = SystemClock.elapsedRealtime()
-        val isLockedOut = now < lockoutUntil
-        val secondsRemaining = if (isLockedOut) ((lockoutUntil - now + 999) / 1000).toInt() else 0
+        val secondsRemaining = PinLockoutPolicy.computeRemainingSeconds(readLockoutSnapshot(prefs), clock)
+        val isLockedOut = secondsRemaining > 0
         val delaySec = prefs[KEY_AUTO_LOCK_DELAY_SECONDS] ?: AutoLockDelay.IMMEDIATELY.seconds
 
         SecuritySettings(
@@ -114,52 +244,12 @@ class SecurityPreferences(private val context: Context) {
 
     // --- Hardware Keystore Binding for PIN ---
 
-    private fun getOrCreatePinHmacKey(): SecretKey {
-        return try {
-            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            if (!keyStore.containsAlias(PIN_HMAC_KEY_ALIAS)) {
-                val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, ANDROID_KEYSTORE)
-                val builder = KeyGenParameterSpec.Builder(
-                    PIN_HMAC_KEY_ALIAS,
-                    KeyProperties.PURPOSE_SIGN
-                )
-                keyGen.init(builder.build())
-                keyGen.generateKey()
-            }
-            (keyStore.getEntry(PIN_HMAC_KEY_ALIAS, null) as KeyStore.SecretKeyEntry).secretKey
-        } catch (e: Exception) {
-            // Software fallback for non-Android environments (unit tests)
-            getFallbackSoftwareHmacKey()
-        }
-    }
-
-    private var fallbackHmacKey: SecretKey? = null
-
-    private fun getFallbackSoftwareHmacKey(): SecretKey {
-        fallbackHmacKey?.let { return it }
-        val keyFile = File(context.filesDir, "vault_keys/pin_hmac.sw")
-        val keyBytes = if (keyFile.exists() && keyFile.length() == 32L) {
-            keyFile.readBytes()
-        } else {
-            val b = ByteArray(32)
-            secureRandom.nextBytes(b)
-            keyFile.parentFile?.mkdirs()
-            keyFile.writeBytes(b)
-            b
-        }
-        val key = SecretKeySpec(keyBytes, "HmacSHA256")
-        fallbackHmacKey = key
-        return key
-    }
-
     private fun derivePinToken(pin: String, salt: ByteArray): ByteArray {
-        // 1. Slow KDF: PBKDF2WithHmacSHA256 with 100,000 iterations
         val spec = PBEKeySpec(pin.toCharArray(), salt, PBKDF2_ITERATIONS, PBKDF2_KEY_LENGTH)
         val skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
         val pbkdf2Derived = skf.generateSecret(spec).encoded
 
-        // 2. Hardware Keystore binding: HMAC-SHA256 with AndroidKeyStore key
-        val hmacKey = getOrCreatePinHmacKey()
+        val hmacKey = pinKeyProvider.getOrCreatePinHmacKey()
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(hmacKey)
         return mac.doFinal(pbkdf2Derived)
@@ -180,13 +270,15 @@ class SecurityPreferences(private val context: Context) {
             prefs[KEY_PIN_LENGTH] = newPin.length
             prefs[KEY_FAILED_PIN_ATTEMPTS] = 0
             prefs[KEY_LOCKOUT_UNTIL_ELAPSED_MS] = 0L
+            prefs[KEY_LOCKOUT_UNTIL_WALL_MS] = 0L
+            prefs[KEY_LOCKOUT_BOOT_COUNT] = -1
+            prefs[KEY_LOCKOUT_DURATION_SEC] = 0
         }
     }
 
     /**
      * Verifies PIN with constant-time comparison, slow KDF, Keystore binding,
-     * and exponential backoff lockout.
-     * Uses data.first() for reads instead of dataStore.edit.
+     * and reboot-resilient exponential backoff lockout.
      */
     suspend fun verifyPin(pin: String): PinVerifyResult {
         val prefs = context.dataStore.data.first()
@@ -196,10 +288,8 @@ class SecurityPreferences(private val context: Context) {
             return PinVerifyResult.Incorrect(0)
         }
 
-        val now = SystemClock.elapsedRealtime()
-        val lockoutUntil = prefs[KEY_LOCKOUT_UNTIL_ELAPSED_MS] ?: 0L
-        if (now < lockoutUntil) {
-            val remainingSec = ((lockoutUntil - now + 999) / 1000).toInt()
+        val remainingSec = PinLockoutPolicy.computeRemainingSeconds(readLockoutSnapshot(prefs), clock)
+        if (remainingSec > 0) {
             return PinVerifyResult.LockedOut(remainingSec)
         }
 
@@ -207,11 +297,9 @@ class SecurityPreferences(private val context: Context) {
         val isValid: Boolean
 
         if (version == 1) {
-            // Legacy single-round salted SHA-256 fallback & upgrade
             val legacyHash = hashLegacySha256(pin, storedSaltHex)
             isValid = MessageDigest.isEqual(legacyHash.toByteArray(), storedHash.toByteArray())
             if (isValid) {
-                // Transparently upgrade to PBKDF2 100k + Keystore binding
                 setPin(pin)
                 return PinVerifyResult.Success
             }
@@ -223,29 +311,31 @@ class SecurityPreferences(private val context: Context) {
         }
 
         if (isValid) {
-            // Reset failure counter on success
             context.dataStore.edit { editPrefs ->
                 editPrefs[KEY_FAILED_PIN_ATTEMPTS] = 0
                 editPrefs[KEY_LOCKOUT_UNTIL_ELAPSED_MS] = 0L
+                editPrefs[KEY_LOCKOUT_UNTIL_WALL_MS] = 0L
+                editPrefs[KEY_LOCKOUT_BOOT_COUNT] = -1
+                editPrefs[KEY_LOCKOUT_DURATION_SEC] = 0
             }
             return PinVerifyResult.Success
         } else {
-            // Increment failure count and compute exponential lockout
             val currentFailures = (prefs[KEY_FAILED_PIN_ATTEMPTS] ?: 0) + 1
-            val lockoutSec = when {
-                currentFailures >= 8 -> 1800 // 30 minutes
-                currentFailures == 7 -> 300  // 5 minutes
-                currentFailures == 6 -> 60   // 1 minute
-                currentFailures == 5 -> 30   // 30 seconds
-                else -> 0
-            }
-
-            val lockoutExpiry = if (lockoutSec > 0) now + (lockoutSec * 1000L) else 0L
+            val lockoutSec = PinLockoutPolicy.lockoutDurationForFailures(currentFailures)
+            val snapshot = if (lockoutSec > 0) PinLockoutPolicy.createLockout(lockoutSec, clock) else null
 
             context.dataStore.edit { editPrefs ->
                 editPrefs[KEY_FAILED_PIN_ATTEMPTS] = currentFailures
-                if (lockoutExpiry > 0L) {
-                    editPrefs[KEY_LOCKOUT_UNTIL_ELAPSED_MS] = lockoutExpiry
+                if (snapshot != null) {
+                    editPrefs[KEY_LOCKOUT_UNTIL_ELAPSED_MS] = snapshot.untilElapsedMs
+                    editPrefs[KEY_LOCKOUT_UNTIL_WALL_MS] = snapshot.untilWallMs
+                    editPrefs[KEY_LOCKOUT_BOOT_COUNT] = snapshot.storedBootCount
+                    editPrefs[KEY_LOCKOUT_DURATION_SEC] = snapshot.durationSec
+                } else {
+                    editPrefs[KEY_LOCKOUT_UNTIL_ELAPSED_MS] = 0L
+                    editPrefs[KEY_LOCKOUT_UNTIL_WALL_MS] = 0L
+                    editPrefs[KEY_LOCKOUT_BOOT_COUNT] = -1
+                    editPrefs[KEY_LOCKOUT_DURATION_SEC] = 0
                 }
             }
 

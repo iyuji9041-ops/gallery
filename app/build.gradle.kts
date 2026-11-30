@@ -130,4 +130,9 @@ dependencies {
     // Unit Testing
     testImplementation(libs.junit)
     testImplementation(libs.room.testing)
+
+    // Instrumented Testing
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }

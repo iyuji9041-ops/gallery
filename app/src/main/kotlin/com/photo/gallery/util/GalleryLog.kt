@@ -11,29 +11,31 @@ object GalleryLog {
 
     inline fun d(tag: String, msg: () -> String) {
         if (BuildConfig.DEBUG) {
-            Log.d(tag, msg())
+            try { Log.d(tag, msg()) } catch (_: RuntimeException) {}
         }
     }
 
     inline fun i(tag: String, msg: () -> String) {
         if (BuildConfig.DEBUG) {
-            Log.i(tag, msg())
+            try { Log.i(tag, msg()) } catch (_: RuntimeException) {}
         }
     }
 
     inline fun w(tag: String, msg: () -> String) {
         if (BuildConfig.DEBUG) {
-            Log.w(tag, msg())
+            try { Log.w(tag, msg()) } catch (_: RuntimeException) {}
         }
     }
 
     inline fun e(tag: String, throwable: Throwable? = null, msg: () -> String) {
         if (BuildConfig.DEBUG) {
-            if (throwable != null) {
-                Log.e(tag, msg(), throwable)
-            } else {
-                Log.e(tag, msg())
-            }
+            try {
+                if (throwable != null) {
+                    Log.e(tag, msg(), throwable)
+                } else {
+                    Log.e(tag, msg())
+                }
+            } catch (_: RuntimeException) {}
         }
     }
 }

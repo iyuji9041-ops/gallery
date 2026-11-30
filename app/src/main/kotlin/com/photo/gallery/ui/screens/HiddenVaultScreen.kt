@@ -1,5 +1,7 @@
 package com.photo.gallery.ui.screens
 
+import android.net.Uri
+import android.view.ViewGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,11 +24,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -35,11 +36,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,15 +50,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.MediaItem as Media3MediaItem
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
+import com.photo.gallery.GalleryApplication
 import com.photo.gallery.data.local.model.HiddenMediaEntity
+import com.photo.gallery.security.crypto.EncryptedMedia3DataSource
 import com.photo.gallery.ui.theme.BentoAccent
 import com.photo.gallery.ui.theme.BentoAccentContainer
 import com.photo.gallery.ui.theme.BentoAccentSubtle
@@ -82,6 +94,7 @@ fun HiddenVaultScreen(
     isVaultUnlocked: Boolean,
     hiddenItems: List<HiddenMediaEntity>,
     isMonitoringActive: Boolean = true,
+    bottomContentPadding: Dp = 110.dp,
     onRequestUnlock: () -> Unit,
     onLockVault: () -> Unit,
     onRestoreItem: (HiddenMediaEntity) -> Unit,
@@ -299,7 +312,7 @@ fun HiddenVaultScreen(
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3), // was 2 - user requested Xiaomi-Gallery-style 3-column density
-                    contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 110.dp),
+                    contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = bottomContentPadding),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
@@ -391,26 +404,87 @@ fun HiddenVaultScreen(
         }
     }
 
-    // Vault Image Full Preview
+    // Vault Media Full Preview (supports encrypted images & encrypted video playback)
     if (previewItem != null) {
         val item = previewItem!!
-        Dialog(onDismissRequest = { previewItem = null }) {
+        val isVideo = item.mimeType.startsWith("video", ignoreCase = true)
+        Dialog(
+            onDismissRequest = { previewItem = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.95f))
-                    .clickable { previewItem = null },
+                    .background(Color.Black.copy(alpha = 0.96f))
+                    .clickable(enabled = !isVideo) { previewItem = null },
                 contentAlignment = Alignment.Center
             ) {
-                AsyncImage(
-                    model = File(item.vaultPath),
-                    contentDescription = item.displayName,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (isVideo) {
+                    VaultVideoPreviewPlayer(
+                        vaultPath = item.vaultPath,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    AsyncImage(
+                        model = File(item.vaultPath),
+                        contentDescription = item.displayName,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
     }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun VaultVideoPreviewPlayer(
+    vaultPath: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val exoPlayer = remember(vaultPath) {
+        val app = context.applicationContext as? GalleryApplication
+        val uri = Uri.fromFile(File(vaultPath))
+        if (app != null) {
+            val dataSourceFactory = EncryptedMedia3DataSource.Factory(app.cryptoManager)
+            val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+                .createMediaSource(Media3MediaItem.fromUri(uri))
+            ExoPlayer.Builder(context).build().apply {
+                setMediaSource(mediaSource)
+                prepare()
+                playWhenReady = true
+            }
+        } else {
+            ExoPlayer.Builder(context).build().apply {
+                setMediaItem(Media3MediaItem.fromUri(uri))
+                prepare()
+                playWhenReady = true
+            }
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        onDispose {
+            exoPlayer.stop()
+            exoPlayer.release()
+        }
+    }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                player = exoPlayer
+                useController = true
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+        }
+    )
 }
 
 @Composable
@@ -419,23 +493,62 @@ private fun BentoVaultItemThumbnail(
     onClick: () -> Unit,
     onMoreClick: () -> Unit
 ) {
-    val file = remember(item.vaultPath) { File(item.vaultPath) }
+    val isVideo = item.mimeType.startsWith("video", ignoreCase = true)
+    val thumbFile = remember(item.vaultPath, item.thumbnailVaultPath, isVideo) {
+        if (isVideo) {
+            item.thumbnailVaultPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+        } else {
+            File(item.vaultPath)
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(BentoSurfaceCard)
-            .border(1.dp, BentoBorder, RoundedCornerShape(24.dp))
+            .border(1.dp, BentoBorder, RoundedCornerShape(14.dp))
             .clickable { onClick() }
     ) {
-        AsyncImage(
-            model = file,
-            contentDescription = item.displayName,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        if (thumbFile != null) {
+            AsyncImage(
+                model = thumbFile,
+                contentDescription = item.displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = item.displayName,
+                    tint = BentoAccent,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+        }
+
+        if (isVideo) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "Video",
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
 
         // Action menu icon
         Box(

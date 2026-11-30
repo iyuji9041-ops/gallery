@@ -3,7 +3,6 @@ package com.photo.gallery.ui.screens
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -28,9 +27,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -39,6 +38,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.photo.gallery.ui.theme.BentoAccent
 import com.photo.gallery.ui.theme.BentoAccentContainer
@@ -80,16 +81,40 @@ private val DOCK_TABS = listOf(
 )
 
 /**
+ * Computes exact bottom content padding required so the last item/row of any scrollable screen
+ * clears the measured floating pill bar, its outer vertical margin, WindowInsets.navigationBars,
+ * and an extra breathing gap (handles gesture nav, 3-button nav, and fontScale 1.3+).
+ */
+internal fun computePillBottomPadding(
+    measuredPillHeightPx: Int,
+    navBarBottomPx: Int,
+    density: Density,
+    outerVerticalPaddingDp: Dp = 28.dp,
+    extraGapDp: Dp = 12.dp,
+    fallbackPillHeightDp: Dp = 64.dp
+): Dp {
+    val pillHeightDp = if (measuredPillHeightPx > 0) {
+        with(density) { measuredPillHeightPx.toDp() }
+    } else {
+        fallbackPillHeightDp
+    }
+    val navBarBottomDp = with(density) { navBarBottomPx.coerceAtLeast(0).toDp() }
+    return pillHeightDp + navBarBottomDp + outerVerticalPaddingDp + extraGapDp
+}
+
+/**
  * Floating Pill Bottom Dock (styled after PhoneCursor's FloatingBottomDock):
  * - Compact wrap-content capsule floating above system navigation bars.
  * - Inline icon + label active pill with snappy animated color transitions.
+ * - Reports its measured height via onPillHeightMeasured so every screen matches bottom padding.
  * - Hidden Vault remains hidden from the dock (accessible via search bar secret phrase).
  */
 @Composable
 fun PillNavigationBar(
     currentTab: GalleryTab,
     onTabSelected: (GalleryTab) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onPillHeightMeasured: (Int) -> Unit = {}
 ) {
     Box(
         modifier = modifier
@@ -107,7 +132,10 @@ fun PillNavigationBar(
             border = BorderStroke(
                 width = 1.dp,
                 color = BentoBorder.copy(alpha = 0.65f)
-            )
+            ),
+            modifier = Modifier.onSizeChanged { size ->
+                onPillHeightMeasured(size.height)
+            }
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
@@ -151,6 +179,7 @@ private fun PillNavItem(
     )
 
     Surface(
+        onClick = onClick,
         shape = RoundedCornerShape(24.dp),
         color = pillColor,
         modifier = Modifier
@@ -159,8 +188,6 @@ private fun PillNavItem(
                 this.selected = isSelected
                 this.contentDescription = contentDesc
             }
-            .clip(RoundedCornerShape(24.dp))
-            .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
         Row(

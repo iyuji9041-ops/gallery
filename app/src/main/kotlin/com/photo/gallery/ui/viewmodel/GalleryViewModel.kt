@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -147,6 +148,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private var allMediaCache: List<MediaItem> = emptyList()
     private var autoLockJob: Job? = null
+    private var autoLockObserver: DefaultLifecycleObserver? = null
     private var mediaObserver: ContentObserver? = null
     private var debounceRefreshJob: Job? = null
     private var pendingIntentSenderAction: PendingIntentAction? = null
@@ -172,31 +174,36 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun setupAutoLockLifecycleObserver() {
-        try {
-            ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
-                override fun onStop(owner: LifecycleOwner) {
-                    val delaySetting = _uiState.value.securitySettings.autoLockDelay
-                    if (delaySetting == AutoLockDelay.IMMEDIATELY) {
+        if (autoLockObserver != null) return
+        val observer = object : DefaultLifecycleObserver {
+            override fun onStop(owner: LifecycleOwner) {
+                val delaySetting = _uiState.value.securitySettings.autoLockDelay
+                if (delaySetting == AutoLockDelay.IMMEDIATELY) {
+                    lockVault()
+                } else {
+                    autoLockJob?.cancel()
+                    autoLockJob = viewModelScope.launch {
+                        delay(delaySetting.seconds * 1000L)
                         lockVault()
-                    } else {
-                        autoLockJob?.cancel()
-                        autoLockJob = viewModelScope.launch {
-                            delay(delaySetting.seconds * 1000L)
-                            lockVault()
-                        }
                     }
                 }
+            }
 
-                override fun onStart(owner: LifecycleOwner) {
-                    autoLockJob?.cancel()
-                    autoLockJob = null
-                }
+            override fun onStart(owner: LifecycleOwner) {
+                autoLockJob?.cancel()
+                autoLockJob = null
+            }
 
-                override fun onResume(owner: LifecycleOwner) {
-                    refreshMedia()
-                }
-            })
-        } catch (_: Exception) {}
+            override fun onResume(owner: LifecycleOwner) {
+                refreshMedia()
+            }
+        }
+        autoLockObserver = observer
+        try {
+            ProcessLifecycleOwner.get().lifecycle.addObserver(observer)
+        } catch (_: Exception) {
+            autoLockObserver = null
+        }
     }
 
     private fun registerMediaStoreObserver() {
@@ -229,6 +236,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        autoLockObserver?.let { observer ->
+            try {
+                ProcessLifecycleOwner.get().lifecycle.removeObserver(observer)
+            } catch (_: Exception) {}
+            autoLockObserver = null
+        }
+        autoLockJob?.cancel()
+        autoLockJob = null
+        debounceRefreshJob?.cancel()
+        debounceRefreshJob = null
         mediaObserver?.let {
             try {
                 getApplication<Application>().contentResolver.unregisterContentObserver(it)
@@ -770,42 +787,81 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     fun verifyPin(pin: String, onResult: (PinVerifyResult) -> Unit) {
         viewModelScope.launch {
-            val result = securityRepository.verifyPin(pin)
-            if (result is PinVerifyResult.Success) {
-                vaultCryptoManager.unlockWithKeystore()
+            try {
+                val result = securityRepository.verifyPin(pin)
+                if (result is PinVerifyResult.Success &&
+                    _uiState.value.authDialogState?.reason == AuthReason.UNLOCK_VAULT
+                ) {
+                    vaultCryptoManager.unlockWithKeystore()
+                }
+                onResult(result)
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(toastMessage = e.message ?: "Hardware Keystore error verifying PIN")
+                }
+                onResult(PinVerifyResult.Incorrect(0))
             }
-            onResult(result)
         }
     }
 
     fun setMasterPin(pin: String) {
         viewModelScope.launch {
-            securityRepository.setPin(pin)
-            vaultCryptoManager.unlockWithKeystore()
-            vaultCryptoManager.setupBiometricKey()
-            _uiState.update {
-                it.copy(
-                    authDialogState = null,
-                    isVaultUnlocked = true,
-                    toastMessage = "Master PIN configured with hardware-bound encryption"
-                )
+            try {
+                securityRepository.setPin(pin)
+                val unlocked = vaultCryptoManager.unlockWithKeystore()
+                if (!unlocked) {
+                    _uiState.update {
+                        it.copy(
+                            authDialogState = null,
+                            isVaultUnlocked = false,
+                            toastMessage = vaultCryptoManager.lastCryptoError
+                                ?: "Hardware Keystore failed. Cannot enable vault."
+                        )
+                    }
+                    return@launch
+                }
+                vaultCryptoManager.setupBiometricKey()
+                _uiState.update {
+                    it.copy(
+                        authDialogState = null,
+                        isVaultUnlocked = true,
+                        toastMessage = "Master PIN configured with hardware-bound encryption"
+                    )
+                }
+                securityRepository.migrateLegacyVaultFiles()
+                generateMissingVaultVideoThumbnails()
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        authDialogState = null,
+                        isVaultUnlocked = false,
+                        toastMessage = e.message ?: "Hardware Keystore failed. Cannot configure PIN."
+                    )
+                }
             }
-            // Trigger migration of any plaintext vault files
-            securityRepository.migrateLegacyVaultFiles()
         }
     }
 
     fun onBiometricAuthSuccess(result: BiometricPrompt.AuthenticationResult) {
-        val cipher = result.cryptoObject?.cipher
-        if (cipher != null) {
-            vaultCryptoManager.unlockWithBiometricCipher(cipher)
-        } else {
-            vaultCryptoManager.unlockWithKeystore()
+        val authState = _uiState.value.authDialogState ?: return
+        if (authState.reason == AuthReason.UNLOCK_VAULT) {
+            val cipher = result.cryptoObject?.cipher
+            val unlocked = if (cipher != null) {
+                vaultCryptoManager.unlockWithBiometricCipher(cipher) || vaultCryptoManager.unlockWithKeystore()
+            } else {
+                vaultCryptoManager.unlockWithKeystore()
+            }
+            if (!unlocked) {
+                _uiState.update {
+                    it.copy(
+                        isVaultUnlocked = false,
+                        toastMessage = vaultCryptoManager.lastCryptoError
+                            ?: "Hardware Keystore failed. Cannot unlock vault."
+                    )
+                }
+            }
         }
-        _uiState.update { it.copy(isVaultUnlocked = true, authDialogState = null) }
-        viewModelScope.launch {
-            securityRepository.migrateLegacyVaultFiles()
-        }
+        // Keep authDialogState intact here so onAuthSuccess() can read targetAlbum/targetItems.
     }
 
     fun onAuthSuccess(reason: AuthReason, targetItem: MediaItem?) {
@@ -825,10 +881,21 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             AuthReason.UNLOCK_VAULT -> {
-                vaultCryptoManager.unlockWithKeystore()
+                val unlocked = vaultCryptoManager.isUnlocked || vaultCryptoManager.unlockWithKeystore()
+                if (!unlocked) {
+                    _uiState.update {
+                        it.copy(
+                            isVaultUnlocked = false,
+                            toastMessage = vaultCryptoManager.lastCryptoError
+                                ?: "Hardware Keystore failed. Cannot unlock vault."
+                        )
+                    }
+                    return
+                }
                 _uiState.update { it.copy(isVaultUnlocked = true) }
                 viewModelScope.launch {
                     securityRepository.migrateLegacyVaultFiles()
+                    generateMissingVaultVideoThumbnails()
                 }
             }
             AuthReason.SET_PIN -> {
@@ -859,6 +926,21 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             }
             AuthReason.CHANGE_VAULT_CODE -> {
                 _uiState.update { it.copy(showVaultCodeEditor = true) }
+            }
+        }
+    }
+
+    private fun generateMissingVaultVideoThumbnails() {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!vaultCryptoManager.isUnlocked) return@launch
+            val items = securityDao.getAllHiddenList()
+            for (item in items) {
+                if (!vaultCryptoManager.isUnlocked) break
+                if (item.mimeType.startsWith("video", ignoreCase = true) &&
+                    (item.thumbnailVaultPath.isNullOrBlank() || !File(item.thumbnailVaultPath).exists())
+                ) {
+                    securityRepository.ensureVideoThumbnail(item)
+                }
             }
         }
     }

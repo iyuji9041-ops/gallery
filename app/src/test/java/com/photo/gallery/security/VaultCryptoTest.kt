@@ -1,22 +1,35 @@
 package com.photo.gallery.security
 
 import com.google.crypto.tink.subtle.AesGcmHkdfStreaming
+import com.photo.gallery.security.crypto.InMemoryTestVaultKeyProvider
+import com.photo.gallery.security.crypto.VaultCryptoManager
+import com.photo.gallery.security.crypto.VaultKeyProvider
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.RandomAccessFile
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
 import java.nio.channels.SeekableByteChannel
 import java.security.SecureRandom
-import java.util.Arrays
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.SecretKeySpec
 
 class VaultCryptoTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     private val masterKey = ByteArray(32).also { SecureRandom().nextBytes(it) }
     private val associatedData = "TestAssociatedData".toByteArray(Charsets.UTF_8)
@@ -184,5 +197,104 @@ class VaultCryptoTest {
         val decryptedKey = decCipher.doFinal(encryptedKey)
 
         assertArrayEquals("Decrypted master key must match original exactly", rawMasterKey, decryptedKey)
+    }
+
+    @Test
+    fun testKeystoreFailureRetriesOnceThenRefusesWithoutWritingSwFile() {
+        val keyDir = tempFolder.newFolder("keys_fail")
+        var attempts = 0
+        val failingProvider = object : VaultKeyProvider {
+            override fun getOrCreateKek(): SecretKey {
+                attempts++
+                throw IllegalStateException("Simulated hardware keystore outage #$attempts")
+            }
+
+            override fun getOrCreateBiometricKek(): SecretKey? = null
+        }
+
+        val crypto = VaultCryptoManager(keyDir, failingProvider)
+        // init calls ensureMasterKeyInitialized -> 2 attempts (initial + 1 retry)
+        assertEquals(2, attempts)
+        assertFalse("Vault must stay locked when keystore fails", crypto.isUnlocked)
+        assertNotNull("Clear crypto error must be recorded", crypto.lastCryptoError)
+
+        // Unlock attempt also retries once and refuses
+        assertFalse(crypto.unlockWithKeystore())
+        assertEquals(4, attempts)
+        assertFalse(crypto.isUnlocked)
+
+        // Never write a .sw plaintext key file to disk
+        val swFiles = keyDir.listFiles { _, name -> name.endsWith(".sw") } ?: emptyArray()
+        assertEquals("No .sw key file may ever be written", 0, swFiles.size)
+        assertFalse(File(keyDir, "master.key.enc").exists())
+    }
+
+    @Test
+    fun testKeystoreTransientFailureRecoversOnSingleRetry() {
+        val keyDir = tempFolder.newFolder("keys_transient")
+        val realKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        var attempts = 0
+        val flakyProvider = object : VaultKeyProvider {
+            override fun getOrCreateKek(): SecretKey {
+                attempts++
+                if (attempts == 1) {
+                    throw IllegalStateException("Transient keystore glitch")
+                }
+                return realKey
+            }
+
+            override fun getOrCreateBiometricKek(): SecretKey? = null
+        }
+
+        val crypto = VaultCryptoManager(keyDir, flakyProvider)
+        assertEquals("Should succeed on retry (2 attempts)", 2, attempts)
+        assertTrue("Vault should unlock cleanly after transient recovery", crypto.unlockWithKeystore())
+        assertTrue(crypto.isUnlocked)
+        assertFalse(File(keyDir, "gallery_vault_kek.sw").exists())
+    }
+
+    @Test
+    fun testLegacySwKeyMigratesToKeystoreAndSecurelyDeletesSwFile() {
+        val keyDir = tempFolder.newFolder("keys_migrate")
+        val swBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val legacySwFile = File(keyDir, "gallery_vault_kek.sw")
+        legacySwFile.writeBytes(swBytes)
+
+        // Wrap a known master key using the legacy .sw key
+        val originalMaster = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val swKek = SecretKeySpec(swBytes, "AES")
+        val wrapCipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, swKek)
+        }
+        val iv = wrapCipher.iv
+        val wrapped = wrapCipher.doFinal(originalMaster)
+        val masterEncFile = File(keyDir, "master.key.enc")
+        FileOutputStream(masterEncFile).use { out ->
+            out.write(iv)
+            out.write(wrapped)
+        }
+
+        // Encrypt a vault payload under originalMaster before migration
+        val payload = "Private photo bytes preserved across .sw migration".toByteArray()
+        val vaultFile = tempFolder.newFile("vault_legacy.enc")
+        val preMigrationAead = AesGcmHkdfStreaming(originalMaster, "HmacSha256", 32, 64 * 1024, 0)
+        FileOutputStream(vaultFile).use { rawOut ->
+            rawOut.write(VaultCryptoManager.MAGIC_HEADER)
+            preMigrationAead.newEncryptingStream(rawOut, "GalleryVaultAEAD_v1".toByteArray()).use { enc ->
+                enc.write(payload)
+            }
+        }
+
+        // Initialize VaultCryptoManager with a fresh Keystore-simulating provider
+        val keystoreProvider = InMemoryTestVaultKeyProvider()
+        val crypto = VaultCryptoManager(keyDir, keystoreProvider)
+
+        assertFalse("Legacy .sw key file must be securely deleted after migration", legacySwFile.exists())
+        assertTrue("Migrated vault must unlock with Keystore provider", crypto.unlockWithKeystore())
+
+        val decrypted = FileInputStream(vaultFile).use { rawIn ->
+            crypto.newDecryptingStream(rawIn).use { dec -> dec.readBytes() }
+        }
+        assertArrayEquals("Existing vault files must still decrypt identically", payload, decrypted)
     }
 }
