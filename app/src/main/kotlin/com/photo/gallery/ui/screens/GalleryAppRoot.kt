@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -441,8 +442,12 @@ fun GalleryAppRoot(viewModel: GalleryViewModel) {
             )
         }
 
-        // One-time Vault-access tutorial: lets user set their own secret search-bar code (Problem 9)
-        if (!uiState.securitySettings.hasSeenVaultTutorial) {
+        // One-time first-launch disclaimers (show Experimental Release Notice first, then Vault Tutorial)
+        if (uiState.isSettingsLoaded && !uiState.securitySettings.hasSeenExperimentalNotice) {
+            ExperimentalReleaseNoticeDialog(
+                onAcknowledge = { viewModel.dismissExperimentalNotice() }
+            )
+        } else if (uiState.isSettingsLoaded && !uiState.securitySettings.hasSeenVaultTutorial) {
             VaultTutorialDialog(
                 onSaveSecretCode = { code ->
                     viewModel.setVaultSecretCode(code)
@@ -655,6 +660,49 @@ private fun VaultTutorialDialog(
             ) {
                 Text(
                     text = if (codeInput.isNotBlank()) "Save Phrase" else "Skip",
+                    color = BentoAccent,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    )
+}
+
+@Composable
+private fun ExperimentalReleaseNoticeDialog(
+    onAcknowledge: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onAcknowledge,
+        containerColor = BentoSurface,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.Info,
+                contentDescription = null,
+                tint = BentoAccent
+            )
+        },
+        title = {
+            Text(
+                text = "Experimental Release Notice",
+                color = BentoTextPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Text(
+                text = "This Gallery app is an independent experimental build provided \"as-is.\"\n\nBecause this app modifies and deletes files directly on your device storage, please ensure you maintain regular backups of your important photos and videos. The developer is not responsible for accidental file loss during early testing.",
+                color = BentoTextSecondary,
+                fontSize = 13.sp
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onAcknowledge,
+                modifier = Modifier.testTag("experimental_notice_confirm_button")
+            ) {
+                Text(
+                    text = "I Understand",
                     color = BentoAccent,
                     fontWeight = FontWeight.Bold
                 )

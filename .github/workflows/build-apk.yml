@@ -69,34 +69,27 @@ jobs:
           if-no-files-found: ignore
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: output-apks/*.apk
-          tag_name: v1.3.0
-          name: "Gallery v1.3.0 (Floating Pill Navigation, New Icon & Repository Structure)"
+          tag_name: ${{ github.ref_name }}
+          name: "Gallery ${{ github.ref_name }}"
+          prerelease: ${{ contains(github.ref_name, 'alpha') || contains(github.ref_name, 'beta') }}
           body: |
-            ## Gallery Android Application v1.3.0 Release
+            ## Gallery Android Application (${{ github.ref_name }})
 
-            ### New in v1.3.0:
-            - **Custom App Icon Integration**: Applied high-resolution adaptive app icon from `Icon2` repository across all mipmap densities (hdpi, mdpi, xhdpi, xxhdpi, xxxhdpi) including monochrome and adaptive layers.
-            - **True Transparent Floating Navigation**: Removed black background behind `PillNavigationBar`, letting photos scroll seamlessly underneath the floating capsule.
-            - **Floating Pill Action Bar in Image Viewer**: Converted the square bottom toolbar in `ImageViewerScreen` into an elevated floating pill capsule with glassmorphic styling, matching the main navigation bar.
-            - **Bottom Padding Refinements**: Added 110.dp bottom content padding across all screens (Albums, Settings, Vault, Timeline) so the last item is never hidden behind the floating pill.
-            - **Repository Architecture Guide**: Comprehensive `README.md` added explaining package architecture, security, and contribution guides.
+            **Release Status:** Experimental
 
-            ### Previous Security & Hardening Features:
-            - **Fixed App Startup Crash**: Android KeyStore randomized IV handling in `VaultCryptoManager`.
-            - **VaultCore Streaming AEAD**: Seekable `AesGcmHkdfStreaming` encryption at rest with StrongBox KeyStore wrapping.
-            - **Scoped Storage Deletion Consent**: IntentSender confirmation handling.
-            - **Explicit Room Migrations**: Non-destructive migrations (1->2, 2->3).
-            - **Live Media Updates**: Debounced ContentObserver and lifecycle refresh.
-            - **Zero Internet Permission**: 100% offline security.
-            - **PillNavigationBar**: Floating capsule navigation bar with Bento styling, elevation, and talkback Role.Tab semantics.
-            - Bottom content padding ensuring floating pill never covers the last row of photos.
-            - Fully responsive for gesture navigation, 3-button navigation, small & large screens, and font scale 1.3.
+            > **Important Notice:** This is an independent experimental build provided "as-is." Because this app modifies and deletes files directly on your device storage, please keep regular backups of your important photos and videos.
+
+            ### Highlights:
+            - **Security Hardening**: Reboot-resilient PIN lockout (`BOOT_COUNT` + `elapsedRealtime` + wall-clock clamping), strict Android Keystore enforcement (no `.sw` disk key fallback), and legacy `.sw` migration.
+            - **Encrypted Vault Video Thumbnails**: Memory-extracted AES-256-GCM encrypted thumbnails for new and existing vault videos (`Room` migration `3 -> 4`).
+            - **Navigation & Gallery UI**: Compact floating pill dock with fast `HorizontalPager` switching, dynamic measured pill bottom padding, authentic date-grouped 3-column gallery grid, and fixed biometric album unlock.
+            - **First-Launch Disclaimer**: Experimental Release Notice dialog on first launch.
 
             ### Included artifacts:
-            - Debug APK
-            - Release APK (R8 minified & resource shrunk)
-          generate_release_notes: false
+            - Debug APK (`app-debug.apk`)
+            - Release APK (`app-release.apk`, R8 minified & resource shrunk)
+          generate_release_notes: true

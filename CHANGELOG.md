@@ -2,7 +2,14 @@
 
 All notable changes to Secure Gallery are documented in this file.
 
-## [Unreleased] - Security Hardening, UI Polish & Reliability Fixes
+## [1.4.0-alpha] - Security Hardening, UI Polish & Experimental Alpha Release
+
+### Added
+- **In-App First-Launch Experimental Release Notice (`GalleryAppRoot.kt`, `SecurityPreferences.kt`)**:
+  - Displays a one-time `Experimental Release Notice` dialog on first launch reminding users to maintain regular backups before testing storage-modifying features.
+- **Dynamic Tag-Based Alpha/Prerelease Publishing (`.github/workflows/build-apk.yml`)**:
+  - Releases pushed via `v*` tags automatically publish under the pushed tag name and mark `alpha`/`beta` tags as pre-releases.
+- Updated `README.md` to accurately reflect Gallery's experimental status, implemented VaultCore/Deletion Lock features, disclaimer, and GPL-3.0 license.
 
 ### Fixed
 - **Pill Navigation Dock Tap & Biometric Album Unlock**:

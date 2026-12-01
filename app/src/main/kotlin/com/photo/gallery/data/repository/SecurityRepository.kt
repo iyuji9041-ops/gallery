@@ -130,6 +130,10 @@ class SecurityRepository(
         securityPreferences.markVaultTutorialSeen()
     }
 
+    suspend fun markExperimentalNoticeSeen() {
+        securityPreferences.markExperimentalNoticeSeen()
+    }
+
     suspend fun setSecureModeAppWide(enabled: Boolean) {
         securityPreferences.setSecureModeAppWide(enabled)
     }

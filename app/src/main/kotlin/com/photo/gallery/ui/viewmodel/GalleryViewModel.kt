@@ -122,6 +122,7 @@ data class GalleryUiState(
     val isVaultUnlocked: Boolean = false,
     val hiddenVaultItems: List<HiddenMediaEntity> = emptyList(),
     val securitySettings: SecuritySettings = SecuritySettings(),
+    val isSettingsLoaded: Boolean = false,
     val authDialogState: AuthDialogState? = null,
     val pendingDeleteRequest: IntentSenderRequest? = null,
     val toastMessage: String? = null,
@@ -265,7 +266,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         // Observe Security Settings
         viewModelScope.launch {
             securityRepository.securitySettings.collect { settings ->
-                _uiState.update { it.copy(securitySettings = settings) }
+                _uiState.update { it.copy(securitySettings = settings, isSettingsLoaded = true) }
             }
         }
 
@@ -362,6 +363,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissVaultTutorial() {
         viewModelScope.launch { securityRepository.markVaultTutorialSeen() }
+    }
+
+    fun dismissExperimentalNotice() {
+        viewModelScope.launch { securityRepository.markExperimentalNoticeSeen() }
     }
 
     fun toggleSearchExpanded(expanded: Boolean? = null) {

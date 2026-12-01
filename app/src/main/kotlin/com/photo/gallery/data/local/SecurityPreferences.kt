@@ -53,6 +53,7 @@ data class SecuritySettings(
     val deletionLockEnabled: Boolean = true,
     val hasSecretCodeSet: Boolean = false,
     val hasSeenVaultTutorial: Boolean = false,
+    val hasSeenExperimentalNotice: Boolean = false,
     val autoLockDelay: AutoLockDelay = AutoLockDelay.IMMEDIATELY,
     val secureModeAppWide: Boolean = false,
     val isLockedOut: Boolean = false,
@@ -206,6 +207,7 @@ class SecurityPreferences(
         private val KEY_VAULT_CODE_HASH = stringPreferencesKey("vault_code_hash")
         private val KEY_VAULT_CODE_SALT = stringPreferencesKey("vault_code_salt")
         private val KEY_HAS_SEEN_VAULT_TUTORIAL = booleanPreferencesKey("has_seen_vault_tutorial")
+        private val KEY_HAS_SEEN_EXPERIMENTAL_NOTICE = booleanPreferencesKey("has_seen_experimental_notice")
     }
 
     private val secureRandom = SecureRandom()
@@ -235,6 +237,7 @@ class SecurityPreferences(
             deletionLockEnabled = prefs[KEY_DELETION_LOCK_ENABLED] ?: true,
             hasSecretCodeSet = !codeHash.isNullOrEmpty(),
             hasSeenVaultTutorial = prefs[KEY_HAS_SEEN_VAULT_TUTORIAL] ?: false,
+            hasSeenExperimentalNotice = prefs[KEY_HAS_SEEN_EXPERIMENTAL_NOTICE] ?: false,
             autoLockDelay = AutoLockDelay.fromSeconds(delaySec),
             secureModeAppWide = prefs[KEY_SECURE_MODE_APP_WIDE] ?: false,
             isLockedOut = isLockedOut,
@@ -382,6 +385,12 @@ class SecurityPreferences(
     suspend fun markVaultTutorialSeen() {
         context.dataStore.edit { prefs ->
             prefs[KEY_HAS_SEEN_VAULT_TUTORIAL] = true
+        }
+    }
+
+    suspend fun markExperimentalNoticeSeen() {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_HAS_SEEN_EXPERIMENTAL_NOTICE] = true
         }
     }
 
