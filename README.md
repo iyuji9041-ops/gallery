@@ -10,6 +10,11 @@ A fast, lightweight, offline Android photo and video gallery built with Kotlin a
 - Deletion Lock with Master PIN and biometric authentication to guard protected media and albums inside the app
 - Minimalist Material 3 interface with a date-grouped photo grid, 3-column albums view, floating pill navigation dock, pinch-to-zoom viewer, slideshow, and EXIF metadata sheet
 
+## Screenshots
+![Gallery Grid](https://raw.githubusercontent.com/iyuji9041-ops/gallery/main/screenshots/01-gallery-grid.jpg)
+![Image Viewer](https://raw.githubusercontent.com/iyuji9041-ops/gallery/main/screenshots/02-image-viewer.jpg)
+![Security Settings](https://raw.githubusercontent.com/iyuji9041-ops/gallery/main/screenshots/03-security-settings.jpg)
+
 ## Important Notice & Disclaimer
 This application is an **Experimental** release under active development.
 
