@@ -1,5 +1,8 @@
 package com.photo.gallery.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +21,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
@@ -48,11 +54,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.photo.gallery.BuildConfig
 import com.photo.gallery.data.local.AutoLockDelay
 import com.photo.gallery.data.local.SecuritySettings
 import com.photo.gallery.ui.theme.BentoAccent
@@ -429,6 +437,115 @@ fun SettingsScreen(
                         title = "Zero Cloud Leakage",
                         desc = "Android cloud and local backups are completely disabled across all storage domains."
                     )
+                }
+            }
+
+            // Open-Source Project, GitHub Link & Bug Feedback Card
+            val context = LocalContext.current
+            val openExternalUrl: (String) -> Unit = { url ->
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    context.startActivity(intent)
+                } catch (_: ActivityNotFoundException) {}
+            }
+
+            BentoSettingsCard(title = "About & Feedback") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FeatureDetailRow(
+                        icon = Icons.Default.Info,
+                        title = "Gallery v${BuildConfig.VERSION_NAME} (Experimental)",
+                        desc = "Open-source offline gallery licensed under GNU GPL-3.0. Built by Zaswix."
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(BentoSurfaceElevated)
+                            .clickable { openExternalUrl("https://github.com/iyuji9041-ops/gallery") }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("settings_github_repo_link"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Code,
+                                contentDescription = null,
+                                tint = BentoAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "GitHub Repository",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = BentoTextPrimary
+                                )
+                                Text(
+                                    text = "github.com/iyuji9041-ops/gallery",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = BentoTextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "Open GitHub Repository",
+                            tint = BentoTextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(BentoSurfaceElevated)
+                            .clickable { openExternalUrl("https://github.com/iyuji9041-ops/gallery/issues") }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("settings_github_issues_link"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.BugReport,
+                                contentDescription = null,
+                                tint = BentoAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "Feedback & Bug Reports",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = BentoTextPrimary
+                                )
+                                Text(
+                                    text = "Open an issue on GitHub with device & Android version",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = BentoTextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "Open GitHub Issues",
+                            tint = BentoTextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
 

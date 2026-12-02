@@ -72,6 +72,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.photo.gallery.ui.components.AuthenticationDialog
@@ -186,8 +187,17 @@ fun GalleryAppRoot(viewModel: GalleryViewModel) {
         viewModel.updatePermissionState(state)
     }
 
-    // Check & request permissions on startup
+    // Query initial permission state immediately; wait until the user acknowledges the
+    // first-launch Experimental Release Notice before launching the system permission prompt
+    // so the system dialog never obscures or pre-dismisses the notice.
     LaunchedEffect(Unit) {
+        viewModel.updatePermissionState(queryCurrentPermissionState())
+    }
+
+    LaunchedEffect(uiState.isSettingsLoaded, uiState.securitySettings.hasSeenExperimentalNotice) {
+        if (!uiState.isSettingsLoaded || !uiState.securitySettings.hasSeenExperimentalNotice) {
+            return@LaunchedEffect
+        }
         val state = queryCurrentPermissionState()
         viewModel.updatePermissionState(state)
         if (state == com.photo.gallery.ui.viewmodel.StoragePermissionState.DENIED) {
@@ -673,7 +683,11 @@ private fun ExperimentalReleaseNoticeDialog(
     onAcknowledge: () -> Unit
 ) {
     AlertDialog(
-        onDismissRequest = onAcknowledge,
+        onDismissRequest = {},
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        ),
         containerColor = BentoSurface,
         icon = {
             Icon(

@@ -2,6 +2,16 @@
 
 All notable changes to Secure Gallery are documented in this file.
 
+## [1.4.0-alpha.2] - First-Launch Notice Fix & In-App GitHub Feedback Links
+
+### Fixed
+- **First-Launch Experimental Release Notice Timing (`GalleryAppRoot.kt`)**:
+  - Deferred the Android runtime storage permission prompt until after `ExperimentalReleaseNoticeDialog` is acknowledged, and set `DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)` so the notice is never obscured or accidentally dismissed on first launch.
+
+### Added
+- **About & Feedback Card in Settings (`SettingsScreen.kt`)**:
+  - Added clickable **GitHub Repository** (`https://github.com/iyuji9041-ops/gallery`) and **Feedback & Bug Reports** (`https://github.com/iyuji9041-ops/gallery/issues`) links along with version and GPL-3.0 license info.
+
 ## [1.4.0-alpha] - Security Hardening, UI Polish & Experimental Alpha Release
 
 ### Added
