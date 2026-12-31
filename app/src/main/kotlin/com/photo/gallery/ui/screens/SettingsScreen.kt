@@ -88,6 +88,7 @@ import com.photo.gallery.ui.theme.BentoTextPrimary
 import com.photo.gallery.ui.theme.BentoTextSecondary
 import com.photo.gallery.ui.theme.BentoTextTertiary
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     securitySettings: SecuritySettings,
@@ -100,6 +101,7 @@ fun SettingsScreen(
     onToggleSecureModeAppWide: (Boolean) -> Unit = {},
     onSelectAutoLockDelay: (AutoLockDelay) -> Unit = {}
 ) {
+    var showArchitectureDetails by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -108,51 +110,14 @@ fun SettingsScreen(
             .verticalScroll(rememberScrollState())
             .testTag("settings_screen")
     ) {
-        // Header Subtitle
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(BentoAccentSubtle),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Settings,
-                    contentDescription = null,
-                    tint = BentoAccent,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column {
-                Text(
-                    text = "Security & Privacy",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = BentoTextPrimary
-                )
-                Text(
-                    text = "VaultCore Protection & Deletion Lock",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = BentoTextSecondary
-                )
-            }
-        }
-
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Master PIN Section (Problem 2 & 11)
-            BentoSettingsCard(title = "Authentication Credentials") {
+            // Master PIN Section
+            BentoSettingsCard(title = "Authentication") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -173,19 +138,19 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = "Master Security PIN",
+                                text = "Master PIN",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = BentoTextPrimary
                             )
                             val pinCopy = if (securitySettings.hasPinSet) {
                                 if (securitySettings.isPinUpgradeAvailable) {
-                                    "Configured (4-digit • Upgrade to 6+ available)"
+                                    "${securitySettings.pinLength}-digit PIN • Upgrade to 6+ recommended"
                                 } else {
-                                    "Configured (PBKDF2-HMAC-SHA256, 100k rounds + Keystore Hardware-bound)"
+                                    "${securitySettings.pinLength}-digit PIN • Hardware-bound"
                                 }
                             } else {
-                                "Not Configured"
+                                "Not set yet"
                             }
                             Text(
                                 text = pinCopy,
@@ -194,6 +159,8 @@ fun SettingsScreen(
                             )
                         }
                     }
+
+                    Spacer(modifier = Modifier.width(12.dp))
 
                     Button(
                         onClick = onSetPinClick,
