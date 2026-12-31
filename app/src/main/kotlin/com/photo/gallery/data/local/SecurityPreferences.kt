@@ -16,9 +16,12 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Arrays
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import javax.crypto.SecretKey
@@ -206,11 +209,13 @@ class SecurityPreferences(
 
         private val KEY_VAULT_CODE_HASH = stringPreferencesKey("vault_code_hash")
         private val KEY_VAULT_CODE_SALT = stringPreferencesKey("vault_code_salt")
+        private val KEY_VAULT_CODE_VERSION = intPreferencesKey("vault_code_version")
         private val KEY_HAS_SEEN_VAULT_TUTORIAL = booleanPreferencesKey("has_seen_vault_tutorial")
         private val KEY_HAS_SEEN_EXPERIMENTAL_NOTICE = booleanPreferencesKey("has_seen_experimental_notice")
     }
 
     private val secureRandom = SecureRandom()
+    private val verifyPinMutex = Mutex()
 
     private fun readLockoutSnapshot(prefs: Preferences): LockoutSnapshot {
         return LockoutSnapshot(
@@ -245,18 +250,29 @@ class SecurityPreferences(
         )
     }
 
-    // --- Hardware Keystore Binding for PIN ---
+    // --- Hardware Keystore Binding for PIN & Secret Code ---
 
-    private fun derivePinToken(pin: String, salt: ByteArray): ByteArray {
-        val spec = PBEKeySpec(pin.toCharArray(), salt, PBKDF2_ITERATIONS, PBKDF2_KEY_LENGTH)
-        val skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val pbkdf2Derived = skf.generateSecret(spec).encoded
+    private fun deriveKeystoreBoundToken(secret: String, salt: ByteArray, iterations: Int = PBKDF2_ITERATIONS): ByteArray {
+        val chars = secret.toCharArray()
+        val spec = PBEKeySpec(chars, salt, iterations, PBKDF2_KEY_LENGTH)
+        var pbkdf2Derived: ByteArray? = null
+        return try {
+            val skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            pbkdf2Derived = skf.generateSecret(spec).encoded
 
-        val hmacKey = pinKeyProvider.getOrCreatePinHmacKey()
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(hmacKey)
-        return mac.doFinal(pbkdf2Derived)
+            val hmacKey = pinKeyProvider.getOrCreatePinHmacKey()
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(hmacKey)
+            mac.doFinal(pbkdf2Derived)
+        } finally {
+            spec.clearPassword()
+            Arrays.fill(chars, '\u0000')
+            pbkdf2Derived?.let { Arrays.fill(it, 0.toByte()) }
+        }
     }
+
+    private fun derivePinToken(pin: String, salt: ByteArray): ByteArray =
+        deriveKeystoreBoundToken(pin, salt, PBKDF2_ITERATIONS)
 
     // --- PIN Management ---
 
@@ -265,6 +281,7 @@ class SecurityPreferences(
         val derived = derivePinToken(newPin, salt)
         val saltHex = salt.joinToString("") { "%02x".format(it) }
         val tokenHex = derived.joinToString("") { "%02x".format(it) }
+        Arrays.fill(derived, 0.toByte())
 
         context.dataStore.edit { prefs ->
             prefs[KEY_PIN_HASH] = tokenHex
@@ -281,19 +298,19 @@ class SecurityPreferences(
 
     /**
      * Verifies PIN with constant-time comparison, slow KDF, Keystore binding,
-     * and reboot-resilient exponential backoff lockout.
+     * mutex serialization (prevents concurrent lockout race), and reboot-resilient lockout.
      */
-    suspend fun verifyPin(pin: String): PinVerifyResult {
+    suspend fun verifyPin(pin: String): PinVerifyResult = verifyPinMutex.withLock {
         val prefs = context.dataStore.data.first()
         val storedHash = prefs[KEY_PIN_HASH]
         val storedSaltHex = prefs[KEY_PIN_SALT]
         if (storedHash.isNullOrEmpty() || storedSaltHex.isNullOrEmpty()) {
-            return PinVerifyResult.Incorrect(0)
+            return@withLock PinVerifyResult.Incorrect(0)
         }
 
         val remainingSec = PinLockoutPolicy.computeRemainingSeconds(readLockoutSnapshot(prefs), clock)
         if (remainingSec > 0) {
-            return PinVerifyResult.LockedOut(remainingSec)
+            return@withLock PinVerifyResult.LockedOut(remainingSec)
         }
 
         val version = prefs[KEY_PIN_KDF_VERSION] ?: 1
@@ -304,13 +321,17 @@ class SecurityPreferences(
             isValid = MessageDigest.isEqual(legacyHash.toByteArray(), storedHash.toByteArray())
             if (isValid) {
                 setPin(pin)
-                return PinVerifyResult.Success
+                return@withLock PinVerifyResult.Success
             }
         } else {
             val saltBytes = hexToBytes(storedSaltHex)
             val computedToken = derivePinToken(pin, saltBytes)
             val storedTokenBytes = hexToBytes(storedHash)
-            isValid = MessageDigest.isEqual(computedToken, storedTokenBytes)
+            isValid = try {
+                MessageDigest.isEqual(computedToken, storedTokenBytes)
+            } finally {
+                Arrays.fill(computedToken, 0.toByte())
+            }
         }
 
         if (isValid) {
@@ -321,7 +342,7 @@ class SecurityPreferences(
                 editPrefs[KEY_LOCKOUT_BOOT_COUNT] = -1
                 editPrefs[KEY_LOCKOUT_DURATION_SEC] = 0
             }
-            return PinVerifyResult.Success
+            return@withLock PinVerifyResult.Success
         } else {
             val currentFailures = (prefs[KEY_FAILED_PIN_ATTEMPTS] ?: 0) + 1
             val lockoutSec = PinLockoutPolicy.lockoutDurationForFailures(currentFailures)
@@ -343,7 +364,7 @@ class SecurityPreferences(
             }
 
             val attemptsLeft = maxOf(0, LOCKOUT_THRESHOLD_1 - currentFailures)
-            return if (lockoutSec > 0) {
+            return@withLock if (lockoutSec > 0) {
                 PinVerifyResult.LockedOut(lockoutSec)
             } else {
                 PinVerifyResult.Incorrect(attemptsLeft)
@@ -356,30 +377,59 @@ class SecurityPreferences(
     suspend fun setVaultSecretCode(code: String) {
         val trimmed = code.trim()
         val salt = ByteArray(16).also { secureRandom.nextBytes(it) }
-        val hash = hashSecretCode(trimmed, salt)
+        val derived = deriveKeystoreBoundToken(trimmed, salt, PBKDF2_ITERATIONS)
         val saltHex = salt.joinToString("") { "%02x".format(it) }
+        val tokenHex = derived.joinToString("") { "%02x".format(it) }
+        Arrays.fill(derived, 0.toByte())
 
         context.dataStore.edit { prefs ->
-            prefs[KEY_VAULT_CODE_HASH] = hash
+            prefs[KEY_VAULT_CODE_HASH] = tokenHex
             prefs[KEY_VAULT_CODE_SALT] = saltHex
+            prefs[KEY_VAULT_CODE_VERSION] = 2 // PBKDF2 100k + Keystore HMAC
             prefs[KEY_HAS_SEEN_VAULT_TUTORIAL] = true
         }
     }
 
     suspend fun verifyVaultSecretCode(input: String): Boolean {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return false
         val prefs = context.dataStore.data.first()
         val storedHash = prefs[KEY_VAULT_CODE_HASH] ?: return false
         val storedSaltHex = prefs[KEY_VAULT_CODE_SALT] ?: return false
+        val version = prefs[KEY_VAULT_CODE_VERSION] ?: 1
         val salt = hexToBytes(storedSaltHex)
-        val computedHash = hashSecretCode(input.trim(), salt)
-        return MessageDigest.isEqual(computedHash.toByteArray(), storedHash.toByteArray())
+
+        return if (version == 1) {
+            val computedLegacy = hashLegacySecretCode(trimmed, salt)
+            val matches = MessageDigest.isEqual(computedLegacy.toByteArray(), storedHash.toByteArray())
+            if (matches) {
+                setVaultSecretCode(trimmed)
+            }
+            matches
+        } else {
+            val computedToken = deriveKeystoreBoundToken(trimmed, salt, PBKDF2_ITERATIONS)
+            val storedToken = hexToBytes(storedHash)
+            try {
+                MessageDigest.isEqual(computedToken, storedToken)
+            } finally {
+                Arrays.fill(computedToken, 0.toByte())
+            }
+        }
     }
 
-    private fun hashSecretCode(code: String, salt: ByteArray): String {
-        val spec = PBEKeySpec(code.toCharArray(), salt, 10_000, 256)
-        val skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val derived = skf.generateSecret(spec).encoded
-        return derived.joinToString("") { "%02x".format(it) }
+    private fun hashLegacySecretCode(code: String, salt: ByteArray): String {
+        val chars = code.toCharArray()
+        val spec = PBEKeySpec(chars, salt, 10_000, 256)
+        var derived: ByteArray? = null
+        return try {
+            val skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            derived = skf.generateSecret(spec).encoded
+            derived.joinToString("") { "%02x".format(it) }
+        } finally {
+            spec.clearPassword()
+            Arrays.fill(chars, '\u0000')
+            derived?.let { Arrays.fill(it, 0.toByte()) }
+        }
     }
 
     suspend fun markVaultTutorialSeen() {

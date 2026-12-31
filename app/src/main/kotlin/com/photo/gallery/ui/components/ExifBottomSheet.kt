@@ -125,13 +125,16 @@ fun ExifBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item {
+                    val resolutionText = exifData?.resolution?.takeIf { it.isNotBlank() }
+                        ?: if (item.width > 0 && item.height > 0) "${item.width} × ${item.height}" else "Unknown"
+                    val fallbackDate = rememberFormattedDate(item)
                     BentoExifInfoCard(
                         title = "File Information",
                         items = listOf(
                             ExifRowData(Icons.Default.Storage, "File Size", item.formattedSize),
-                            ExifRowData(Icons.Default.PhotoSizeSelectActual, "Resolution", exifData?.resolution ?: "${item.width} × ${item.height}"),
+                            ExifRowData(Icons.Default.PhotoSizeSelectActual, "Resolution", resolutionText),
                             ExifRowData(Icons.Default.Folder, "Album", item.albumName),
-                            ExifRowData(Icons.Default.CalendarToday, "Date", exifData?.dateTaken ?: "Recorded in MediaStore")
+                            ExifRowData(Icons.Default.CalendarToday, "Date", exifData?.dateTaken?.takeIf { it.isNotBlank() } ?: fallbackDate)
                         )
                     )
                 }
@@ -243,6 +246,23 @@ private fun BentoExifInfoCard(
                         .padding(vertical = 2.dp)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun rememberFormattedDate(item: MediaItem): String {
+    return androidx.compose.runtime.remember(item.id, item.dateTaken, item.dateAdded) {
+        val ts = when {
+            item.dateTaken > 0L -> item.dateTaken
+            item.dateAdded > 0L -> item.dateAdded * 1000L
+            else -> 0L
+        }
+        if (ts <= 0L) {
+            "Unknown"
+        } else {
+            java.text.SimpleDateFormat("MMM d, yyyy • h:mm a", java.util.Locale.getDefault())
+                .format(java.util.Date(ts))
         }
     }
 }

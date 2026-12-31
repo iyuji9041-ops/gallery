@@ -85,6 +85,8 @@ enum class AuthReason {
     TOGGLE_ALBUM_DELETION_LOCK,
     TOGGLE_BULK_DELETION_LOCK,
     DISABLE_DELETION_ENGINE,
+    DISABLE_BIOMETRICS,
+    ENABLE_BIOMETRICS,
     CHANGE_VAULT_CODE
 }
 
@@ -148,10 +150,17 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     val uiState: StateFlow<GalleryUiState> = _uiState.asStateFlow()
 
     private var allMediaCache: List<MediaItem> = emptyList()
+    private var lockedPathsCache: Set<String> = emptySet()
+    private var lockedAlbumsCache: Set<String> = emptySet()
     private var autoLockJob: Job? = null
     private var autoLockObserver: DefaultLifecycleObserver? = null
     private var mediaObserver: ContentObserver? = null
     private var debounceRefreshJob: Job? = null
+    private var searchCodeJob: Job? = null
+    private var filterJob: Job? = null
+    private var exifJob: Job? = null
+    private var refreshJob: Job? = null
+    private var hasCompletedInitialResume = false
     private var pendingIntentSenderAction: PendingIntentAction? = null
 
     init {
@@ -196,7 +205,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             }
 
             override fun onResume(owner: LifecycleOwner) {
-                refreshMedia()
+                if (hasCompletedInitialResume) {
+                    refreshMedia()
+                } else {
+                    hasCompletedInitialResume = true
+                }
             }
         }
         autoLockObserver = observer
@@ -247,6 +260,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         autoLockJob = null
         debounceRefreshJob?.cancel()
         debounceRefreshJob = null
+        searchCodeJob?.cancel()
+        searchCodeJob = null
+        filterJob?.cancel()
+        filterJob = null
+        exifJob?.cancel()
+        exifJob = null
+        refreshJob?.cancel()
+        refreshJob = null
         mediaObserver?.let {
             try {
                 getApplication<Application>().contentResolver.unregisterContentObserver(it)
@@ -256,8 +277,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun updatePermissionState(state: StoragePermissionState) {
+        val previous = _uiState.value.permissionState
         _uiState.update { it.copy(permissionState = state) }
-        if (state != StoragePermissionState.DENIED) {
+        if (state != StoragePermissionState.DENIED && (previous != state || allMediaCache.isEmpty())) {
             refreshMedia()
         }
     }
@@ -285,17 +307,22 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             ) { lockedList, lockedAlbums ->
                 Pair(lockedList.map { it.mediaPath }.toSet(), lockedAlbums.toSet())
             }.collect { (lockedPaths, lockedAlbums) ->
+                lockedPathsCache = lockedPaths
+                lockedAlbumsCache = lockedAlbums
                 updateLockStates(lockedPaths, lockedAlbums)
             }
         }
     }
 
     fun refreshMedia() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = allMediaCache.isEmpty()) }
             try {
-                val hiddenPaths = securityDao.getAllHiddenList().map { it.vaultPath }.toSet()
-                val media = mediaFetcher.fetchMedia(emptySet(), emptySet(), hiddenPaths)
+                val hiddenPaths = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    securityDao.getAllHiddenList().map { it.vaultPath }.toSet()
+                }
+                val media = mediaFetcher.fetchMedia(lockedPathsCache, lockedAlbumsCache, hiddenPaths)
                 allMediaCache = media
                 filterAndPublishMedia()
             } catch (e: Exception) {
@@ -344,21 +371,28 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setSearchQuery(query: String) {
-        viewModelScope.launch {
-            // Check secret code hash match (Problem 9)
-            val isSecretCode = securityRepository.verifyVaultSecretCode(query)
+        // Update visible search immediately without blocking the main thread on PBKDF2
+        _uiState.update { it.copy(searchQuery = query) }
+        filterAndPublishMedia()
+
+        searchCodeJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+
+        searchCodeJob = viewModelScope.launch {
+            delay(180L)
+            val isSecretCode = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                securityRepository.verifyVaultSecretCode(trimmed)
+            }
             if (isSecretCode) {
                 _uiState.update { it.copy(searchQuery = "", isSearchExpanded = false) }
                 selectTab(GalleryTab.VAULT)
-                return@launch
             }
-            _uiState.update { it.copy(searchQuery = query) }
-            filterAndPublishMedia()
         }
     }
 
     fun setVaultSecretCode(code: String) {
-        viewModelScope.launch { securityRepository.setVaultSecretCode(code) }
+        viewModelScope.launch(Dispatchers.IO) { securityRepository.setVaultSecretCode(code) }
     }
 
     fun dismissVaultTutorial() {
@@ -388,54 +422,79 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private fun filterAndPublishMedia() {
         val state = _uiState.value
+        val snapshot = allMediaCache
         val query = state.searchQuery.trim().lowercase()
         val selectedAlbum = state.selectedAlbum
         val filter = state.filter
         val datePeriod = state.dateFilter
         val folder = state.folderFilter
+        val lockedAlbumsSnapshot = lockedAlbumsCache
 
-        val filtered = allMediaCache.filter { item ->
-            val matchesAlbum = selectedAlbum == null || item.albumName.equals(selectedAlbum, ignoreCase = true)
-            val matchesFolder = folder == null || item.albumName.equals(folder, ignoreCase = true)
-            val matchesQuery = query.isEmpty() ||
-                item.displayName.lowercase().contains(query) ||
-                item.albumName.lowercase().contains(query) ||
-                item.mimeType.lowercase().contains(query)
-            val matchesFilter = when (filter) {
-                MediaFilter.ALL -> true
-                MediaFilter.PHOTOS -> !item.mimeType.startsWith("video")
-                MediaFilter.VIDEOS -> item.mimeType.startsWith("video")
-                MediaFilter.LOCKED -> item.isLocked
+        filterJob?.cancel()
+        filterJob = viewModelScope.launch {
+            val result = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                val dateFmt = if (query.isNotEmpty()) {
+                    SimpleDateFormat("EEEE MMM MMMM d yyyy", Locale.getDefault())
+                } else {
+                    null
+                }
+                val filtered = snapshot.filter { item ->
+                    val matchesAlbum = selectedAlbum == null || item.albumName.equals(selectedAlbum, ignoreCase = true)
+                    val matchesFolder = folder == null || item.albumName.equals(folder, ignoreCase = true)
+                    val matchesQuery = if (query.isEmpty()) {
+                        true
+                    } else {
+                        val effectiveMs = if (item.dateTaken > 0L) item.dateTaken else item.dateAdded * 1000L
+                        val dateText = if (effectiveMs > 0L && dateFmt != null) {
+                            dateFmt.format(Date(effectiveMs)).lowercase()
+                        } else {
+                            ""
+                        }
+                        item.displayName.lowercase().contains(query) ||
+                            item.albumName.lowercase().contains(query) ||
+                            item.mimeType.lowercase().contains(query) ||
+                            dateText.contains(query) ||
+                            (query == "today" && isWithinDays(effectiveMs / 1000L, 1)) ||
+                            (query == "yesterday" && isWithinDays(effectiveMs / 1000L, 2) && !isWithinDays(effectiveMs / 1000L, 1))
+                    }
+                    val matchesFilter = when (filter) {
+                        MediaFilter.ALL -> true
+                        MediaFilter.PHOTOS -> !item.mimeType.startsWith("video")
+                        MediaFilter.VIDEOS -> item.mimeType.startsWith("video")
+                        MediaFilter.LOCKED -> item.isLocked
+                    }
+                    val matchesDate = when (datePeriod) {
+                        DateFilterPeriod.ALL -> true
+                        DateFilterPeriod.TODAY -> isWithinDays(item.dateAdded, 1)
+                        DateFilterPeriod.THIS_WEEK -> isWithinDays(item.dateAdded, 7)
+                        DateFilterPeriod.THIS_MONTH -> isWithinDays(item.dateAdded, 30)
+                        DateFilterPeriod.THIS_YEAR -> isWithinDays(item.dateAdded, 365)
+                    }
+                    matchesAlbum && matchesFolder && matchesQuery && matchesFilter && matchesDate
+                }
+
+                val albumsMap = snapshot.groupBy { it.albumName }
+                val albumsList = albumsMap.map { (name, items) ->
+                    AlbumItem(
+                        name = name,
+                        itemCount = items.size,
+                        coverUri = items.firstOrNull()?.uri,
+                        isLocked = lockedAlbumsSnapshot.contains(name) || (items.isNotEmpty() && items.all { it.isLocked })
+                    )
+                }.sortedByDescending { it.itemCount }
+
+                val folders = snapshot.map { it.albumName }.distinct().sorted()
+                Triple(filtered, albumsList, folders)
             }
-            val matchesDate = when (datePeriod) {
-                DateFilterPeriod.ALL -> true
-                DateFilterPeriod.TODAY -> isWithinDays(item.dateAdded, 1)
-                DateFilterPeriod.THIS_WEEK -> isWithinDays(item.dateAdded, 7)
-                DateFilterPeriod.THIS_MONTH -> isWithinDays(item.dateAdded, 30)
-                DateFilterPeriod.THIS_YEAR -> isWithinDays(item.dateAdded, 365)
+
+            _uiState.update {
+                it.copy(
+                    mediaItems = result.first,
+                    albums = result.second,
+                    availableFolders = result.third,
+                    isLoading = false
+                )
             }
-            matchesAlbum && matchesFolder && matchesQuery && matchesFilter && matchesDate
-        }
-
-        val albumsMap = allMediaCache.groupBy { it.albumName }
-        val albumsList = albumsMap.map { (name, items) ->
-            AlbumItem(
-                name = name,
-                itemCount = items.size,
-                coverUri = items.firstOrNull()?.uri,
-                isLocked = items.all { it.isLocked }
-            )
-        }
-
-        val folders = allMediaCache.map { it.albumName }.distinct().sorted()
-
-        _uiState.update {
-            it.copy(
-                mediaItems = filtered,
-                albums = albumsList,
-                availableFolders = folders,
-                isLoading = false
-            )
         }
     }
 
@@ -448,16 +507,17 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     // --- Media Viewer & EXIF ---
 
     fun openViewer(item: MediaItem) {
-        _uiState.update { it.copy(activeViewerItem = item) }
+        _uiState.update { it.copy(activeViewerItem = item, activeExifData = null) }
         loadExifData(item)
     }
 
     fun closeViewer() {
+        exifJob?.cancel()
         _uiState.update { it.copy(activeViewerItem = null, activeExifData = null, showExifDialog = false) }
     }
 
     fun onViewerPageChanged(item: MediaItem) {
-        _uiState.update { it.copy(activeViewerItem = item) }
+        _uiState.update { it.copy(activeViewerItem = item, activeExifData = null) }
         loadExifData(item)
     }
 
@@ -473,9 +533,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun loadExifData(item: MediaItem) {
-        viewModelScope.launch {
+        exifJob?.cancel()
+        exifJob = viewModelScope.launch {
             val exif = ExifHelper.extractExif(getApplication(), item.uri, item.path)
-            _uiState.update { it.copy(activeExifData = exif) }
+            if (_uiState.value.activeViewerItem?.id == item.id) {
+                _uiState.update { it.copy(activeExifData = exif) }
+            }
         }
     }
 
@@ -531,7 +594,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private fun performToggleAlbumLock(albumName: String) {
         viewModelScope.launch {
-            val locked = securityRepository.toggleAlbumLock(albumName)
+            val isExplicitlyAlbumLocked = lockedAlbumsCache.contains(albumName)
+            val albumItems = allMediaCache.filter { it.albumName.equals(albumName, ignoreCase = true) }
+            val allIndividuallyLocked = albumItems.isNotEmpty() && albumItems.all { it.isLocked } && !isExplicitlyAlbumLocked
+
+            val locked = if (allIndividuallyLocked) {
+                albumItems.forEach { securityDao.deleteLockedByPath(it.path) }
+                false
+            } else {
+                val nowLocked = securityRepository.toggleAlbumLock(albumName)
+                if (!nowLocked) {
+                    albumItems.forEach { securityDao.deleteLockedByPath(it.path) }
+                }
+                nowLocked
+            }
             val msg = if (locked) "Album locked ($albumName)" else "Album unlocked ($albumName)"
             _uiState.update { it.copy(toastMessage = msg) }
         }
@@ -711,9 +787,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             SingletonImageLoader.get(getApplication()).memoryCache?.clear()
         } catch (_: Exception) {}
         _uiState.update {
+            val shouldCloseViewer = it.currentTab == GalleryTab.VAULT || it.activeViewerItem?.isHidden == true
             it.copy(
                 isVaultUnlocked = false,
-                activeViewerItem = if (it.activeViewerItem?.isLocked == true) null else it.activeViewerItem
+                activeViewerItem = if (shouldCloseViewer) null else it.activeViewerItem
             )
         }
     }
@@ -793,13 +870,38 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun verifyPin(pin: String, onResult: (PinVerifyResult) -> Unit) {
         viewModelScope.launch {
             try {
-                val result = securityRepository.verifyPin(pin)
-                if (result is PinVerifyResult.Success &&
-                    _uiState.value.authDialogState?.reason == AuthReason.UNLOCK_VAULT
-                ) {
-                    vaultCryptoManager.unlockWithKeystore()
+                val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    val res = securityRepository.verifyPin(pin)
+                    if (res is PinVerifyResult.Success &&
+                        _uiState.value.authDialogState?.reason == AuthReason.UNLOCK_VAULT
+                    ) {
+                        val unlocked = vaultCryptoManager.unlockWithKeystore()
+                        if (!unlocked) {
+                            return@withContext null
+                        }
+                        if (_uiState.value.securitySettings.biometricsEnabled &&
+                            _uiState.value.isBiometricAvailable
+                        ) {
+                            // Re-wrap biometric key if invalidated by enrollment change or missing
+                            if (vaultCryptoManager.getBiometricCryptoObject() == null) {
+                                vaultCryptoManager.setupBiometricKey()
+                            }
+                        }
+                    }
+                    res
                 }
-                onResult(result)
+                if (result == null) {
+                    _uiState.update {
+                        it.copy(
+                            isVaultUnlocked = false,
+                            toastMessage = vaultCryptoManager.lastCryptoError
+                                ?: "Hardware Keystore failed. Cannot unlock vault."
+                        )
+                    }
+                    onResult(PinVerifyResult.Incorrect(0))
+                } else {
+                    onResult(result)
+                }
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(toastMessage = e.message ?: "Hardware Keystore error verifying PIN")
@@ -812,8 +914,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun setMasterPin(pin: String) {
         viewModelScope.launch {
             try {
-                securityRepository.setPin(pin)
-                val unlocked = vaultCryptoManager.unlockWithKeystore()
+                val unlocked = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    securityRepository.setPin(pin)
+                    val ok = vaultCryptoManager.unlockWithKeystore()
+                    if (ok) {
+                        vaultCryptoManager.setupBiometricKey()
+                    }
+                    ok
+                }
                 if (!unlocked) {
                     _uiState.update {
                         it.copy(
@@ -825,7 +933,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     }
                     return@launch
                 }
-                vaultCryptoManager.setupBiometricKey()
                 _uiState.update {
                     it.copy(
                         authDialogState = null,
@@ -847,26 +954,36 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun onBiometricAuthSuccess(result: BiometricPrompt.AuthenticationResult) {
-        val authState = _uiState.value.authDialogState ?: return
+    /**
+     * Strict biometric validation:
+     * For UNLOCK_VAULT, require a valid CryptoObject cipher and NEVER silently fall back
+     * to the non-biometric Keystore key if biometric decryption fails or is invalidated.
+     */
+    fun onBiometricAuthSuccess(result: BiometricPrompt.AuthenticationResult): Boolean {
+        val authState = _uiState.value.authDialogState ?: return false
         if (authState.reason == AuthReason.UNLOCK_VAULT) {
-            val cipher = result.cryptoObject?.cipher
-            val unlocked = if (cipher != null) {
-                vaultCryptoManager.unlockWithBiometricCipher(cipher) || vaultCryptoManager.unlockWithKeystore()
-            } else {
-                vaultCryptoManager.unlockWithKeystore()
+            val cipher = result.cryptoObject?.cipher ?: run {
+                _uiState.update {
+                    it.copy(
+                        isVaultUnlocked = false,
+                        toastMessage = "Biometric key unavailable. Please unlock with your PIN."
+                    )
+                }
+                return false
             }
+            val unlocked = vaultCryptoManager.unlockWithBiometricCipher(cipher)
             if (!unlocked) {
                 _uiState.update {
                     it.copy(
                         isVaultUnlocked = false,
                         toastMessage = vaultCryptoManager.lastCryptoError
-                            ?: "Hardware Keystore failed. Cannot unlock vault."
+                            ?: "Biometric key invalidated. Please unlock with your PIN."
                     )
                 }
+                return false
             }
         }
-        // Keep authDialogState intact here so onAuthSuccess() can read targetAlbum/targetItems.
+        return true
     }
 
     fun onAuthSuccess(reason: AuthReason, targetItem: MediaItem?) {
@@ -886,13 +1003,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             AuthReason.UNLOCK_VAULT -> {
-                val unlocked = vaultCryptoManager.isUnlocked || vaultCryptoManager.unlockWithKeystore()
-                if (!unlocked) {
+                if (!vaultCryptoManager.isUnlocked) {
                     _uiState.update {
                         it.copy(
                             isVaultUnlocked = false,
                             toastMessage = vaultCryptoManager.lastCryptoError
-                                ?: "Hardware Keystore failed. Cannot unlock vault."
+                                ?: "Vault unlock failed. Please verify with PIN or Biometrics."
                         )
                     }
                     return
@@ -928,6 +1044,31 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             }
             AuthReason.DISABLE_DELETION_ENGINE -> {
                 performSetDeletionLockEnabled(false)
+            }
+            AuthReason.DISABLE_BIOMETRICS -> {
+                viewModelScope.launch {
+                    securityRepository.setBiometricsEnabled(false)
+                    _uiState.update { it.copy(toastMessage = "Biometric authentication disabled") }
+                }
+            }
+            AuthReason.ENABLE_BIOMETRICS -> {
+                viewModelScope.launch {
+                    val ok = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        val wasUnlocked = vaultCryptoManager.isUnlocked
+                        val unlocked = wasUnlocked || vaultCryptoManager.unlockWithKeystore()
+                        val wrapped = unlocked && vaultCryptoManager.setupBiometricKey()
+                        if (!wasUnlocked) {
+                            vaultCryptoManager.lock()
+                        }
+                        wrapped
+                    }
+                    if (ok) {
+                        securityRepository.setBiometricsEnabled(true)
+                        _uiState.update { it.copy(toastMessage = "Biometric authentication enabled") }
+                    } else {
+                        _uiState.update { it.copy(toastMessage = "Could not set up hardware biometric key") }
+                    }
+                }
             }
             AuthReason.CHANGE_VAULT_CODE -> {
                 _uiState.update { it.copy(showVaultCodeEditor = true) }
@@ -1058,7 +1199,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     size = item.size,
                     dateAdded = item.dateAdded,
                     dateTaken = item.dateTaken,
-                    relativeFolder = item.relativeFolder
+                    relativeFolder = item.relativeFolder,
+                    requestDeleteConsent = false
                 )
                 when (res) {
                     is VaultMoveResult.Success -> {
@@ -1072,6 +1214,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     }
                     is VaultMoveResult.CopiedOriginalVisible -> {
                         successEntities.add(res.entity)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            successItems.add(item)
+                            consentUris.add(item.uri)
+                        }
                     }
                     is VaultMoveResult.Error -> {}
                 }
@@ -1233,11 +1379,33 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setBiometricsEnabled(enabled: Boolean) {
+        val settings = _uiState.value.securitySettings
+        if (settings.hasPinSet) {
+            if (!enabled) {
+                _uiState.update {
+                    it.copy(
+                        authDialogState = AuthDialogState(
+                            reason = AuthReason.DISABLE_BIOMETRICS,
+                            title = "Disable Biometrics",
+                            description = "Authenticate to turn off biometric unlock."
+                        )
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        authDialogState = AuthDialogState(
+                            reason = AuthReason.ENABLE_BIOMETRICS,
+                            title = "Enable Biometrics",
+                            description = "Enter your PIN to bind your fingerprint/face key to the vault."
+                        )
+                    )
+                }
+            }
+            return
+        }
         viewModelScope.launch {
             securityRepository.setBiometricsEnabled(enabled)
-            if (enabled) {
-                vaultCryptoManager.setupBiometricKey()
-            }
         }
     }
 

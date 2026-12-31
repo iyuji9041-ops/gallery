@@ -3,11 +3,15 @@ package com.photo.gallery.ui.screens
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.view.WindowManager
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,18 +23,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,11 +62,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
 import com.photo.gallery.BuildConfig
 import com.photo.gallery.data.local.AutoLockDelay
 import com.photo.gallery.data.local.SecuritySettings
@@ -282,6 +293,8 @@ fun SettingsScreen(
                         }
                     }
 
+                    Spacer(modifier = Modifier.width(12.dp))
+
                     Button(
                         onClick = onRequestChangeVaultCode,
                         shape = CircleShape,
@@ -391,7 +404,10 @@ fun SettingsScreen(
                             color = BentoTextSecondary
                         )
                         Spacer(modifier = Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             AutoLockDelay.values().forEach { delay ->
                                 val selected = securitySettings.autoLockDelay == delay
                                 Box(
@@ -399,7 +415,7 @@ fun SettingsScreen(
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(if (selected) BentoAccent else BentoSurfaceElevated)
                                         .clickable { onSelectAutoLockDelay(delay) }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
                                 ) {
                                     Text(
                                         text = delay.displayName,
@@ -414,29 +430,62 @@ fun SettingsScreen(
                 }
             }
 
-            // Architecture & Privacy Details Card (Problem 1, 6, 7, 8)
-            BentoSettingsCard(title = "VaultCore Architecture") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FeatureDetailRow(
-                        icon = Icons.Default.Lock,
-                        title = "Tink Streaming AEAD Encryption",
-                        desc = "AES-256-GCM HKDF streaming encryption with hardware-backed Keystore key wrapping. Decrypted on the fly; zero plaintext on disk."
-                    )
-                    FeatureDetailRow(
-                        icon = Icons.Default.Security,
-                        title = "Zero Disk/Cache Decryption",
-                        desc = "Video streams and thumbnails decode directly into memory. Keystore master key zeroed on session lock."
-                    )
-                    FeatureDetailRow(
-                        icon = Icons.Default.Shield,
-                        title = "Internal Storage Only",
-                        desc = "Vault resides strictly in private app filesDir. All external storage directories are excluded."
-                    )
-                    FeatureDetailRow(
-                        icon = Icons.Default.Info,
-                        title = "Zero Cloud Leakage",
-                        desc = "Android cloud and local backups are completely disabled across all storage domains."
-                    )
+            // Collapsible Architecture & Privacy Details Card (keeps Settings clean for everyday users)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = BentoSurfaceCard),
+                border = androidx.compose.foundation.BorderStroke(1.dp, BentoBorder)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showArchitectureDetails = !showArchitectureDetails },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "SECURITY ARCHITECTURE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BentoAccent,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.2.sp
+                        )
+                        Icon(
+                            imageVector = if (showArchitectureDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (showArchitectureDetails) "Collapse details" else "Expand details",
+                            tint = BentoTextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    AnimatedVisibility(visible = showArchitectureDetails) {
+                        Column(
+                            modifier = Modifier.padding(top = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FeatureDetailRow(
+                                icon = Icons.Default.Lock,
+                                title = "Tink Streaming AEAD Encryption",
+                                desc = "AES-256-GCM HKDF streaming encryption with hardware-backed Keystore key wrapping. Decrypted on the fly; zero plaintext on disk."
+                            )
+                            FeatureDetailRow(
+                                icon = Icons.Default.Security,
+                                title = "Zero Disk/Cache Decryption",
+                                desc = "Video streams and thumbnails decode directly into memory. Master key bytes are zeroed on session lock."
+                            )
+                            FeatureDetailRow(
+                                icon = Icons.Default.Shield,
+                                title = "Internal Storage Only",
+                                desc = "Vault resides strictly in private app filesDir. External storage directories are excluded."
+                            )
+                            FeatureDetailRow(
+                                icon = Icons.Default.Info,
+                                title = "Zero Cloud Leakage",
+                                desc = "Android cloud and local backups are disabled across all storage domains."
+                            )
+                        }
+                    }
                 }
             }
 
@@ -633,6 +682,10 @@ fun VaultCodeEditDialog(
             Text(text = "Change Vault Access Code", color = BentoTextPrimary, fontWeight = FontWeight.Bold)
         },
         text = {
+            val dialogView = LocalView.current
+            SideEffect {
+                (dialogView.parent as? DialogWindowProvider)?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
             Column {
                 Text(
                     text = "Enter a new secret phrase. Typing this phrase into the search bar will open the Hidden Vault.",
@@ -644,6 +697,11 @@ fun VaultCodeEditDialog(
                     value = text,
                     onValueChange = { text = it },
                     singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
                     placeholder = { Text("Enter secret phrase...", color = BentoTextTertiary) },
                     colors = TextFieldDefaults.colors(
                         focusedTextColor = BentoTextPrimary,

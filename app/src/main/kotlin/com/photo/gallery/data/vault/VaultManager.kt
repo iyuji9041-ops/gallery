@@ -158,7 +158,8 @@ class VaultManager(
         size: Long,
         dateAdded: Long,
         dateTaken: Long = 0L,
-        relativeFolder: String? = null
+        relativeFolder: String? = null,
+        requestDeleteConsent: Boolean = true
     ): VaultMoveResult = withContext(Dispatchers.IO) {
         var targetFile: File? = null
         var thumbFile: File? = null
@@ -170,7 +171,9 @@ class VaultManager(
             }
 
             val isVideo = mimeType.startsWith("video", ignoreCase = true)
-            val extension = displayName.substringAfterLast(".", if (isVideo) "mp4" else "jpg")
+            val fallbackExt = if (isVideo) "mp4" else "jpg"
+            val rawExt = displayName.substringAfterLast(".", fallbackExt)
+            val extension = rawExt.lowercase().filter { it in 'a'..'z' || it in '0'..'9' }.take(8).ifEmpty { fallbackExt }
             val secureFileName = "vault_${UUID.randomUUID()}_$extension.enc"
             val file = File(vaultDirectory, secureFileName)
             targetFile = file
@@ -268,6 +271,13 @@ class VaultManager(
                     return@withContext VaultMoveResult.CopiedOriginalVisible(
                         finalEntity,
                         "Copied to vault, but original deletion failed: ${e.localizedMessage}"
+                    )
+                }
+
+                if (!requestDeleteConsent) {
+                    return@withContext VaultMoveResult.CopiedOriginalVisible(
+                        finalEntity,
+                        "Encrypted in vault; awaiting bulk delete confirmation."
                     )
                 }
 
@@ -593,8 +603,21 @@ class VaultManager(
                     continue
                 }
                 if (!dbItemsMap.containsKey(path)) {
-                    val isVideo = name.contains("video", true) || name.contains("mp4", true) || name.contains("mkv", true)
-                    val mime = if (isVideo) "video/mp4" else "image/jpeg"
+                    val lowerName = name.lowercase()
+                    val isVideo = listOf("video", "_mp4.", "_m4v.", "_mkv.", "_webm.", "_3gp.", "_mov.", "_avi.", ".mp4", ".m4v", ".mkv", ".webm", ".3gp", ".mov", ".avi")
+                        .any { lowerName.contains(it) }
+                    val mime = when {
+                        lowerName.contains("_webm.") || lowerName.endsWith(".webm") -> "video/webm"
+                        lowerName.contains("_mkv.") || lowerName.endsWith(".mkv") -> "video/x-matroska"
+                        lowerName.contains("_mov.") || lowerName.endsWith(".mov") -> "video/quicktime"
+                        lowerName.contains("_3gp.") || lowerName.endsWith(".3gp") -> "video/3gpp"
+                        isVideo -> "video/mp4"
+                        lowerName.contains("_png.") || lowerName.endsWith(".png") -> "image/png"
+                        lowerName.contains("_webp.") || lowerName.endsWith(".webp") -> "image/webp"
+                        lowerName.contains("_gif.") || lowerName.endsWith(".gif") -> "image/gif"
+                        lowerName.contains("_heic.") || lowerName.contains("_heif.") -> "image/heic"
+                        else -> "image/jpeg"
+                    }
                     val isEnc = cryptoManager.isEncryptedFile(file)
                     val entity = HiddenMediaEntity(
                         originalPath = "",

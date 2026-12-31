@@ -26,10 +26,11 @@ class GalleryApplication : Application(), SingletonImageLoader.Factory {
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
+        val vaultDir = java.io.File(filesDir, "vault")
         return ImageLoader.Builder(context)
             .components {
-                add(EncryptedVaultFetcher.Factory(cryptoManager))
-                add(EncryptedVaultKeyer(cryptoManager))
+                add(EncryptedVaultFetcher.Factory(cryptoManager, vaultDir))
+                add(EncryptedVaultKeyer(cryptoManager, vaultDir))
                 add(VideoFrameDecoder.Factory())
             }
             .build()

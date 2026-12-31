@@ -89,8 +89,15 @@ fun SlideshowScreen(
     startIndex: Int = 0,
     onClose: () -> Unit
 ) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(view) {
+        val previous = view.keepScreenOn
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = previous }
+    }
+
     if (items.isEmpty()) {
-        onClose()
+        LaunchedEffect(Unit) { onClose() }
         return
     }
 
@@ -102,9 +109,22 @@ fun SlideshowScreen(
     var showControls by remember { mutableStateOf(true) }
     var slideProgress by remember { mutableFloatStateOf(0f) }
 
-    // Sequence list (standard or shuffled)
+    // Sequence list (standard or shuffled, keeping the currently visible item at index 0 on shuffle)
     val playList = remember(isShuffle, items) {
-        if (isShuffle) items.shuffled() else items
+        if (isShuffle && items.size > 1) {
+            val anchor = items.getOrNull(currentIndex)
+            if (anchor != null) {
+                listOf(anchor) + items.filterNot { it.id == anchor.id }.shuffled()
+            } else {
+                items.shuffled()
+            }
+        } else {
+            items
+        }
+    }
+
+    LaunchedEffect(isShuffle) {
+        if (isShuffle) currentIndex = 0
     }
 
     val currentItem = playList.getOrNull(currentIndex) ?: items.first()
@@ -114,7 +134,7 @@ fun SlideshowScreen(
         if (isPlaying && playList.size > 1) {
             slideProgress = 0f
             val stepTime = 50L
-            val steps = (delayMillis / stepTime).toInt()
+            val steps = (delayMillis / stepTime).toInt().coerceAtLeast(1)
             for (i in 1..steps) {
                 delay(stepTime)
                 slideProgress = i.toFloat() / steps
@@ -125,8 +145,12 @@ fun SlideshowScreen(
         }
     }
 
-    val formattedDate = remember(currentItem.dateAdded) {
-        val millis = if (currentItem.dateAdded < 100_000_000_000L) currentItem.dateAdded * 1000L else currentItem.dateAdded
+    val formattedDate = remember(currentItem.dateAdded, currentItem.dateTaken) {
+        val millis = when {
+            currentItem.dateTaken > 0L -> currentItem.dateTaken
+            currentItem.dateAdded < 100_000_000_000L -> currentItem.dateAdded * 1000L
+            else -> currentItem.dateAdded
+        }
         SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(millis))
     }
 

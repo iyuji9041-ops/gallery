@@ -2,9 +2,15 @@ package com.photo.gallery.ui.screens
 
 import android.net.Uri
 import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,15 +21,20 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -36,19 +47,25 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -60,7 +77,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem as Media3MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -248,8 +264,14 @@ fun HiddenVaultScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = BentoTextPrimary
                             )
+                            val allEncrypted = hiddenItems.all { it.isEncrypted }
+                            val statusText = when {
+                                hiddenItems.isEmpty() -> "AES-256-GCM Encrypted"
+                                allEncrypted -> "${hiddenItems.size} items • AES-256-GCM Encrypted"
+                                else -> "${hiddenItems.size} items • Encrypting legacy files…"
+                            }
                             Text(
-                                text = "${hiddenItems.size} items • AES-256-GCM Hardware Encrypted",
+                                text = statusText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = BentoAccent
                             )
@@ -302,7 +324,7 @@ fun HiddenVaultScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "To hide private photos, open any photo in the viewer and tap the 'Vault' button.",
+                            text = "To hide private photos, open any photo in the viewer and tap the 'Hide' button.",
                             style = MaterialTheme.typography.bodySmall,
                             color = BentoTextSecondary,
                             textAlign = TextAlign.Center
@@ -311,10 +333,10 @@ fun HiddenVaultScreen(
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(3), // was 2 - user requested Xiaomi-Gallery-style 3-column density
+                    columns = GridCells.Fixed(3),
                     contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = bottomContentPadding),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(hiddenItems, key = { it.id }) { item ->
@@ -329,10 +351,15 @@ fun HiddenVaultScreen(
         }
     }
 
-    // Vault Item Action Dialog (Bento Style)
+    // Vault Item Action Dialog (Bento Style, FLAG_SECURE on dialog window)
     if (selectedItemForAction != null) {
         val item = selectedItemForAction!!
         Dialog(onDismissRequest = { selectedItemForAction = null }) {
+            val dialogView = androidx.compose.ui.platform.LocalView.current
+            androidx.compose.runtime.SideEffect {
+                (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)
+                    ?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
             Card(
                 shape = RoundedCornerShape(28.dp),
                 colors = CardDefaults.cardColors(containerColor = BentoSurface),
@@ -404,36 +431,195 @@ fun HiddenVaultScreen(
         }
     }
 
-    // Vault Media Full Preview (supports encrypted images & encrypted video playback)
-    if (previewItem != null) {
-        val item = previewItem!!
-        val isVideo = item.mimeType.startsWith("video", ignoreCase = true)
-        Dialog(
-            onDismissRequest = { previewItem = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+    // In-Activity Vault Media Full Preview overlay:
+    // Inherits MainActivity's FLAG_SECURE automatically (unlike Dialog which creates a separate unflagged window),
+    // and supports swipe paging, pinch-to-zoom, video close, Restore, and Delete.
+    if (isVaultUnlocked && previewItem != null && hiddenItems.isNotEmpty()) {
+        val initialIdx = hiddenItems.indexOfFirst { it.id == previewItem?.id }.coerceAtLeast(0)
+        val pagerState = rememberPagerState(initialPage = initialIdx) { hiddenItems.size }
+        val current = hiddenItems.getOrNull(pagerState.currentPage) ?: hiddenItems.first()
+        var showControls by remember { mutableStateOf(true) }
+
+        BackHandler { previewItem = null }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .testTag("vault_preview_overlay")
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.96f))
-                    .clickable(enabled = !isVideo) { previewItem = null },
-                contentAlignment = Alignment.Center
-            ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val pageItem = hiddenItems[page]
+                val isVideo = pageItem.mimeType.startsWith("video", ignoreCase = true)
                 if (isVideo) {
                     VaultVideoPreviewPlayer(
-                        vaultPath = item.vaultPath,
+                        vaultPath = pageItem.vaultPath,
+                        isActive = pagerState.currentPage == page,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    AsyncImage(
-                        model = File(item.vaultPath),
-                        contentDescription = item.displayName,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
+                    VaultZoomablePhoto(
+                        item = pageItem,
+                        onTap = { showControls = !showControls }
                     )
                 }
             }
+
+            if (showControls) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent)
+                            )
+                        )
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { previewItem = null },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close preview",
+                            tint = Color.White
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = current.displayName,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${pagerState.currentPage + 1} / ${hiddenItems.size} • Encrypted",
+                            color = Color.White.copy(alpha = 0.7f),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
+
+                val isCurrentVideo = current.mimeType.startsWith("video", ignoreCase = true)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = if (isCurrentVideo) 72.dp else 20.dp)
+                        .clip(CircleShape)
+                        .background(BentoSurface.copy(alpha = 0.92f))
+                        .border(1.dp, BentoBorder, CircleShape)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                onRestoreItem(current)
+                                if (hiddenItems.size <= 1) previewItem = null
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.Restore, contentDescription = "Restore", tint = BentoAccent, modifier = Modifier.size(18.dp))
+                        Text("Restore", color = BentoAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                onDeleteItem(current)
+                                if (hiddenItems.size <= 1) previewItem = null
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = BentoRose, modifier = Modifier.size(18.dp))
+                        Text("Delete", color = BentoRose, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun VaultZoomablePhoto(
+    item: HiddenMediaEntity,
+    onTap: () -> Unit
+) {
+    var scale by remember(item.id) { mutableFloatStateOf(1f) }
+    var offsetX by remember(item.id) { mutableFloatStateOf(0f) }
+    var offsetY by remember(item.id) { mutableFloatStateOf(0f) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(item.id) {
+                detectTapGestures(
+                    onTap = { onTap() },
+                    onDoubleTap = {
+                        if (scale > 1f) {
+                            scale = 1f; offsetX = 0f; offsetY = 0f
+                        } else {
+                            scale = 2.5f
+                        }
+                    }
+                )
+            }
+            .pointerInput(item.id) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val isPinch = event.changes.size > 1
+                        if (isPinch || scale > 1f) {
+                            val zoom = event.calculateZoom()
+                            val pan = event.calculatePan()
+                            scale = (scale * zoom).coerceIn(1f, 5f)
+                            if (scale > 1f) {
+                                offsetX += pan.x
+                                offsetY += pan.y
+                            } else {
+                                offsetX = 0f; offsetY = 0f
+                            }
+                            event.changes.forEach { it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        AsyncImage(
+            model = File(item.vaultPath),
+            contentDescription = item.displayName,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(
+                    scaleX = scale,
+                    scaleY = scale,
+                    translationX = offsetX,
+                    translationY = offsetY
+                )
+        )
     }
 }
 
@@ -441,6 +627,7 @@ fun HiddenVaultScreen(
 @Composable
 private fun VaultVideoPreviewPlayer(
     vaultPath: String,
+    isActive: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -463,6 +650,10 @@ private fun VaultVideoPreviewPlayer(
                 playWhenReady = true
             }
         }
+    }
+
+    LaunchedEffect(isActive) {
+        if (!isActive) exoPlayer.pause()
     }
 
     DisposableEffect(exoPlayer) {

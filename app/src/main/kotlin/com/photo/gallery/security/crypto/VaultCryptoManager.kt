@@ -400,13 +400,17 @@ class VaultCryptoManager internal constructor(
         }
     }
 
+    fun hasBiometricKeyFile(): Boolean =
+        biometricMasterKeyEncFile.exists() && biometricMasterKeyEncFile.length() >= GCM_IV_LENGTH + 16
+
     @Synchronized
     fun unlockWithBiometricCipher(cipher: Cipher): Boolean {
         if (isUnlocked) return true
-        if (!biometricMasterKeyEncFile.exists()) return false
+        if (!hasBiometricKeyFile()) return false
         return try {
             migrateLegacySwFileIfNeeded()
             val fileBytes = biometricMasterKeyEncFile.readBytes()
+            if (fileBytes.size < GCM_IV_LENGTH + 16) return false
             val cipherText = fileBytes.copyOfRange(GCM_IV_LENGTH, fileBytes.size)
             val decryptedMaster = cipher.doFinal(cipherText)
             activeMasterKey = decryptedMaster

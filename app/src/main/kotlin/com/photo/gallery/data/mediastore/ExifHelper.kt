@@ -45,9 +45,10 @@ object ExifHelper {
             val iso = exifInterface.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)
                 ?: exifInterface.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS)
             val focalLength = exifInterface.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)?.let {
-                val num = it.split("/").firstOrNull()?.toDoubleOrNull()
-                val den = it.split("/").getOrNull(1)?.toDoubleOrNull() ?: 1.0
-                if (num != null) "%.1f mm".format(num / den) else "${it}mm"
+                val parts = it.split("/")
+                val num = parts.firstOrNull()?.toDoubleOrNull()
+                val den = parts.getOrNull(1)?.toDoubleOrNull() ?: 1.0
+                if (num != null && den > 0.0) "%.1f mm".format(num / den) else null
             }
             val width = exifInterface.getAttribute(ExifInterface.TAG_IMAGE_WIDTH)
             val height = exifInterface.getAttribute(ExifInterface.TAG_IMAGE_LENGTH)

@@ -1,5 +1,6 @@
 package com.photo.gallery.ui.components
 
+import android.view.WindowManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -33,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -49,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.fragment.app.FragmentActivity
 import com.photo.gallery.data.local.PinVerifyResult
 import com.photo.gallery.security.BiometricAuthManager
@@ -64,12 +68,13 @@ import com.photo.gallery.ui.theme.BentoSurfaceHighlight
 import com.photo.gallery.ui.theme.BentoTextPrimary
 import com.photo.gallery.ui.theme.BentoTextSecondary
 import com.photo.gallery.ui.viewmodel.AuthReason
+import kotlinx.coroutines.delay
 
 /**
  * Bento Grid styled Authentication Dialog:
- * - Supports 4-digit and 6-digit+ PINs (Problem 2).
- * - Displays attempt limits & lockout cooldowns (Problem 2).
- * - Ties BiometricPrompt to a CryptoObject (Problem 3).
+ * - Applies FLAG_SECURE directly to its Dialog window to prevent screenshot/recording capture.
+ * - Supports 4-digit and 6-digit+ PINs with live lockout countdown.
+ * - Strictly requires valid CryptoObject biometric success for vault unlock (no silent bypass).
  */
 @Composable
 fun AuthenticationDialog(
@@ -78,13 +83,14 @@ fun AuthenticationDialog(
     description: String,
     hasPinSet: Boolean,
     configuredPinLength: Int = 4,
+    initialLockoutSeconds: Int = 0,
     isBiometricAvailable: Boolean,
     biometricsEnabled: Boolean,
     biometricCryptoObject: BiometricPrompt.CryptoObject? = null,
     biometricAuthManager: BiometricAuthManager,
     onVerifyPin: (String, (PinVerifyResult) -> Unit) -> Unit,
     onSetPin: (String) -> Unit,
-    onBiometricSuccess: (BiometricPrompt.AuthenticationResult) -> Unit,
+    onBiometricSuccess: (BiometricPrompt.AuthenticationResult) -> Boolean,
     onSuccess: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -95,12 +101,35 @@ fun AuthenticationDialog(
     var confirmPin by remember { mutableStateOf("") }
     var isConfirmingSetup by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var isLockedOut by remember { mutableStateOf(false) }
+    var lockoutSecondsLeft by remember(initialLockoutSeconds) {
+        mutableIntStateOf(initialLockoutSeconds.coerceAtLeast(0))
+    }
+    val isLockedOut = lockoutSecondsLeft > 0
     val context = LocalContext.current
 
-    // Trigger biometrics automatically if available, enabled and not setting up PIN
-    LaunchedEffect(Unit) {
-        if (hasPinSet && isBiometricAvailable && biometricsEnabled && reason != AuthReason.SET_PIN) {
+    // For UNLOCK_VAULT, require a real hardware-backed CryptoObject so biometric invalidation cannot be bypassed.
+    val canUseBiometrics = hasPinSet &&
+        isBiometricAvailable &&
+        biometricsEnabled &&
+        reason != AuthReason.SET_PIN &&
+        reason != AuthReason.ENABLE_BIOMETRICS &&
+        (reason != AuthReason.UNLOCK_VAULT || biometricCryptoObject != null)
+
+    // Live lockout countdown ticker
+    LaunchedEffect(lockoutSecondsLeft) {
+        if (lockoutSecondsLeft > 0) {
+            errorMessage = "Too many failed attempts. Try again in ${lockoutSecondsLeft}s."
+            delay(1000L)
+            lockoutSecondsLeft = (lockoutSecondsLeft - 1).coerceAtLeast(0)
+            if (lockoutSecondsLeft == 0) {
+                errorMessage = null
+            }
+        }
+    }
+
+    // Trigger biometrics automatically if available, valid, and not locked out
+    LaunchedEffect(canUseBiometrics) {
+        if (canUseBiometrics && !isLockedOut) {
             val activity = context as? FragmentActivity
             if (activity != null) {
                 biometricAuthManager.promptBiometric(
@@ -109,13 +138,19 @@ fun AuthenticationDialog(
                     title = title,
                     subtitle = description,
                     onSuccess = { result ->
-                        onBiometricSuccess(result)
-                        onSuccess()
+                        val verified = onBiometricSuccess(result)
+                        if (verified) {
+                            onSuccess()
+                        } else {
+                            errorMessage = "Biometric key changed or unavailable. Please enter your PIN."
+                        }
                     },
                     onError = { /* fallback silently to PIN */ },
                     onFallbackToPin = { /* focus stays on pin pad */ }
                 )
             }
+        } else if (reason == AuthReason.UNLOCK_VAULT && hasPinSet && isBiometricAvailable && biometricsEnabled && biometricCryptoObject == null && !isLockedOut) {
+            errorMessage = "Enter your PIN to re-enable biometric unlock."
         }
     }
 
@@ -123,6 +158,13 @@ fun AuthenticationDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        // Apply FLAG_SECURE to the Dialog's own Window (MainActivity's flag does not cover Dialog windows)
+        val dialogView = LocalView.current
+        SideEffect {
+            val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
+            dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+
         Card(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
@@ -265,7 +307,6 @@ fun AuthenticationDialog(
                                 if (newPin.length == targetPinLength) {
                                     if (newPin == enteredPin) {
                                         onSetPin(newPin)
-                                        onSuccess()
                                     } else {
                                         errorMessage = "PINs do not match. Try again."
                                         confirmPin = ""
@@ -286,8 +327,8 @@ fun AuthenticationDialog(
                                                     onSuccess()
                                                 }
                                                 is PinVerifyResult.LockedOut -> {
-                                                    isLockedOut = true
-                                                    errorMessage = "Too many failed attempts. Locked out for ${result.secondsRemaining}s."
+                                                    lockoutSecondsLeft = result.secondsRemaining
+                                                    errorMessage = "Too many failed attempts. Try again in ${result.secondsRemaining}s."
                                                     enteredPin = ""
                                                 }
                                                 is PinVerifyResult.Incorrect -> {
@@ -320,7 +361,7 @@ fun AuthenticationDialog(
                 }
 
                 KeypadGrid(
-                    isBiometricAvailable = isBiometricAvailable && biometricsEnabled && hasPinSet && reason != AuthReason.SET_PIN && !isLockedOut,
+                    isBiometricAvailable = canUseBiometrics && !isLockedOut,
                     onNumberClick = onNumberClick,
                     onBackspace = onBackspace,
                     onBiometricClick = {
@@ -332,8 +373,12 @@ fun AuthenticationDialog(
                                 title = title,
                                 subtitle = description,
                                 onSuccess = { result ->
-                                    onBiometricSuccess(result)
-                                    onSuccess()
+                                    val verified = onBiometricSuccess(result)
+                                    if (verified) {
+                                        onSuccess()
+                                    } else {
+                                        errorMessage = "Biometric key changed or unavailable. Please enter your PIN."
+                                    }
                                 },
                                 onError = { err -> errorMessage = err },
                                 onFallbackToPin = { /* focus stays on pin pad */ }

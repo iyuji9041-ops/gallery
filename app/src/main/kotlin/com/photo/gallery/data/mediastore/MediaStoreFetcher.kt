@@ -30,8 +30,10 @@ class MediaStoreFetcher(private val context: Context) {
         // 2. Fetch Videos
         fetchVideos(mediaList, lockedPaths, lockedAlbums, hiddenPaths)
 
-        // Sort latest first
-        mediaList.sortByDescending { it.dateAdded }
+        // Sort latest first by the same effective timestamp used for date section grouping
+        mediaList.sortByDescending { item ->
+            if (item.dateTaken > 0L) item.dateTaken else item.dateAdded * 1000L
+        }
 
         mediaList
     }

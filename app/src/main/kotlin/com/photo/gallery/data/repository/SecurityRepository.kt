@@ -80,7 +80,8 @@ class SecurityRepository(
         size: Long,
         dateAdded: Long,
         dateTaken: Long = 0L,
-        relativeFolder: String? = null
+        relativeFolder: String? = null,
+        requestDeleteConsent: Boolean = true
     ): com.photo.gallery.data.vault.VaultMoveResult {
         return vaultManager.moveToVault(
             sourceUri = uri,
@@ -90,7 +91,8 @@ class SecurityRepository(
             size = size,
             dateAdded = dateAdded,
             dateTaken = dateTaken,
-            relativeFolder = relativeFolder
+            relativeFolder = relativeFolder,
+            requestDeleteConsent = requestDeleteConsent
         )
     }
 

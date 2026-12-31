@@ -66,13 +66,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import android.view.WindowManager
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.photo.gallery.ui.components.AuthenticationDialog
@@ -250,7 +257,17 @@ fun GalleryAppRoot(viewModel: GalleryViewModel) {
         modifier = Modifier
             .fillMaxSize()
             .background(BentoBg),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            val showPill = uiState.activeViewerItem == null && !uiState.isSlideshowActive && !uiState.isSelectionMode
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = if (showPill) {
+                    Modifier.padding(bottom = (bottomContentPadding - 16.dp).coerceAtLeast(0.dp))
+                } else {
+                    Modifier
+                }
+            )
+        },
         topBar = {
             if (uiState.activeViewerItem == null && !uiState.isSlideshowActive && !uiState.isSelectionMode) {
                 BentoHeader(
@@ -475,6 +492,7 @@ fun GalleryAppRoot(viewModel: GalleryViewModel) {
                 description = auth.description,
                 hasPinSet = uiState.securitySettings.hasPinSet,
                 configuredPinLength = uiState.securitySettings.pinLength,
+                initialLockoutSeconds = uiState.securitySettings.lockoutSecondsRemaining,
                 isBiometricAvailable = uiState.isBiometricAvailable,
                 biometricsEnabled = uiState.securitySettings.biometricsEnabled,
                 biometricCryptoObject = auth.cryptoObject,
@@ -571,26 +589,28 @@ fun BentoHeader(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(if (isLocked) BentoAccentSubtle else BentoSurface)
-                    .border(
-                        width = 1.dp,
-                        color = if (isLocked) BentoAccent.copy(alpha = 0.6f) else BentoBorder.copy(alpha = 0.7f),
-                        shape = CircleShape
+            if (currentTab != GalleryTab.SETTINGS) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(if (isLocked) BentoAccentSubtle else BentoSurface)
+                        .border(
+                            width = 1.dp,
+                            color = if (isLocked) BentoAccent.copy(alpha = 0.6f) else BentoBorder.copy(alpha = 0.7f),
+                            shape = CircleShape
+                        )
+                        .clickable { onSecurityClick() }
+                        .testTag("bento_header_lock_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                        contentDescription = "Security Settings",
+                        tint = if (isLocked) BentoAccent else BentoTextSecondary,
+                        modifier = Modifier.size(18.dp)
                     )
-                    .clickable { onSecurityClick() }
-                    .testTag("bento_header_lock_btn"),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                    contentDescription = "Security Settings",
-                    tint = if (isLocked) BentoAccent else BentoTextSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
+                }
             }
         }
     }
@@ -628,6 +648,10 @@ private fun VaultTutorialDialog(
             )
         },
         text = {
+            val dialogView = LocalView.current
+            SideEffect {
+                (dialogView.parent as? DialogWindowProvider)?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
             Column {
                 Text(
                     text = "For maximum privacy, the Vault is hidden behind the search bar. Choose your own secret access phrase:",
@@ -639,6 +663,11 @@ private fun VaultTutorialDialog(
                     value = codeInput,
                     onValueChange = { codeInput = it },
                     singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
                     placeholder = { Text("e.g. myvault, private123", color = BentoTextTertiary) },
                     colors = TextFieldDefaults.colors(
                         focusedTextColor = BentoTextPrimary,

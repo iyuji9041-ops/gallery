@@ -3,6 +3,7 @@ package com.photo.gallery.ui.screens
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -73,10 +74,10 @@ private val DOCK_TABS = listOf(
     ),
     GalleryDockTab(
         tab = GalleryTab.SETTINGS,
-        label = "Setup",
+        label = "Security",
         icon = Icons.Default.Security,
         testTag = "nav_tab_settings",
-        contentDesc = "Setup tab, security and app preferences"
+        contentDesc = "Security tab, privacy and app preferences"
     )
 )
 
@@ -103,10 +104,10 @@ internal fun computePillBottomPadding(
 }
 
 /**
- * Floating Pill Bottom Dock (styled after PhoneCursor's FloatingBottomDock):
+ * Floating Pill Bottom Dock:
+ * - Subtle bottom gradient scrim so scrolling media/cards softly fade underneath.
  * - Compact wrap-content capsule floating above system navigation bars.
  * - Inline icon + label active pill with snappy animated color transitions.
- * - Reports its measured height via onPillHeightMeasured so every screen matches bottom padding.
  * - Hidden Vault remains hidden from the dock (accessible via search bar secret phrase).
  */
 @Composable
@@ -119,6 +120,15 @@ fun PillNavigationBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        com.photo.gallery.ui.theme.BentoBg.copy(alpha = 0.72f),
+                        com.photo.gallery.ui.theme.BentoBg.copy(alpha = 0.94f)
+                    )
+                )
+            )
             .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(horizontal = 20.dp, vertical = 14.dp)
             .testTag("gallery_bottom_nav"),

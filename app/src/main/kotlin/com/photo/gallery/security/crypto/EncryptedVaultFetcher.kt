@@ -56,9 +56,12 @@ class EncryptedVaultFetcher(
      * is therefore never called and Coil reads the raw ciphertext -> black image.
      * So this factory must match coil3.Uri with the file scheme and a path inside /vault/.
      */
-    class Factory(private val cryptoManager: VaultCryptoManager) : Fetcher.Factory<Uri> {
+    class Factory(
+        private val cryptoManager: VaultCryptoManager,
+        private val vaultDir: File? = null
+    ) : Fetcher.Factory<Uri> {
         override fun create(data: Uri, options: Options, imageLoader: ImageLoader): Fetcher? {
-            val file = vaultFileOrNull(data) ?: return null
+            val file = vaultFileOrNull(data, vaultDir) ?: return null
             if (cryptoManager.isEncryptedFile(file) || file.name.endsWith(".enc")) {
                 return EncryptedVaultFetcher(file, options, cryptoManager)
             }
@@ -67,12 +70,23 @@ class EncryptedVaultFetcher(
     }
 
     companion object {
-        /** Returns the vault File for a coil3.Uri, or null if the Uri is not a vault file. */
-        internal fun vaultFileOrNull(data: Uri): File? {
+        /** Returns the vault File for a coil3.Uri, or null if the Uri is not strictly inside the vault directory. */
+        internal fun vaultFileOrNull(data: Uri, vaultDir: File? = null): File? {
             if (data.scheme != "file") return null
             val path = data.path ?: return null
-            if (!path.contains("/vault/")) return null
-            return File(path)
+            val candidate = File(path)
+            return try {
+                val canonical = candidate.canonicalPath
+                if (vaultDir != null) {
+                    val basePrefix = vaultDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
+                    if (!canonical.startsWith(basePrefix)) return null
+                } else {
+                    if (!canonical.contains("${File.separator}vault${File.separator}")) return null
+                }
+                candidate
+            } catch (_: Exception) {
+                null
+            }
         }
 
         /** Vault files are named vault_<uuid>_<ext>.enc, so the real type comes from <ext>. */
@@ -98,9 +112,12 @@ class EncryptedVaultFetcher(
  * Custom Keyer for encrypted vault files:
  * Ensures memory cache keys invalidate when the vault locks or file changes.
  */
-class EncryptedVaultKeyer(private val cryptoManager: VaultCryptoManager) : Keyer<Uri> {
+class EncryptedVaultKeyer(
+    private val cryptoManager: VaultCryptoManager,
+    private val vaultDir: File? = null
+) : Keyer<Uri> {
     override fun key(data: Uri, options: Options): String? {
-        val file = EncryptedVaultFetcher.vaultFileOrNull(data) ?: return null
+        val file = EncryptedVaultFetcher.vaultFileOrNull(data, vaultDir) ?: return null
         return if (cryptoManager.isUnlocked) {
             "vault_enc_${file.name}_${file.lastModified()}"
         } else {

@@ -12,6 +12,13 @@ val keystoreProperties = Properties()
 if (keystorePropertiesFile.exists()) {
     keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
 }
+val envKeystoreFile = System.getenv("KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+val envKeystorePassword = System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val envKeyAlias = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val envKeyPassword = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val hasReleaseSigning = (keystorePropertiesFile.exists() && !keystoreProperties.getProperty("storeFile").isNullOrBlank()) ||
+    (envKeystoreFile != null && envKeystorePassword != null && envKeyAlias != null && envKeyPassword != null)
+val allowDebugReleaseSigning = (project.findProperty("allowDebugReleaseSigning") as? String)?.toBoolean() == true
 
 android {
     namespace = "com.photo.gallery"
@@ -21,19 +28,24 @@ android {
         applicationId = "com.photo.gallery"
         minSdk = 24
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.4.0-alpha.2"
+        versionCode = 4
+        versionName = "1.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
         create("release") {
-            if (keystorePropertiesFile.exists()) {
+            if (keystorePropertiesFile.exists() && !keystoreProperties.getProperty("storeFile").isNullOrBlank()) {
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
                 storeFile = keystoreProperties.getProperty("storeFile")?.let { file(it) }
                 storePassword = keystoreProperties.getProperty("storePassword")
+            } else if (envKeystoreFile != null) {
+                keyAlias = envKeyAlias
+                keyPassword = envKeyPassword
+                storeFile = file(envKeystoreFile)
+                storePassword = envKeystorePassword
             }
         }
     }
@@ -49,10 +61,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = if (keystorePropertiesFile.exists()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            signingConfig = when {
+                hasReleaseSigning -> signingConfigs.getByName("release")
+                allowDebugReleaseSigning -> signingConfigs.getByName("debug")
+                else -> null
             }
         }
     }

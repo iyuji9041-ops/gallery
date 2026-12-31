@@ -285,6 +285,10 @@ fun MainGridScreen(
                                 }
                             },
                             singleLine = true,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                imeAction = androidx.compose.ui.text.input.ImeAction.Search
+                            ),
                             shape = RoundedCornerShape(20.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = BentoAccent,
@@ -298,126 +302,104 @@ fun MainGridScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                     }
 
-                    // Media Type Chips + Date/Folder Filter + Slideshow + Select in a clean scrollable Gallery strip
-                    LazyRow(
+                    // Clean Gallery Filter Chips + Compact Icon Actions (no awkward right-edge text clipping)
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        item {
-                            FilterChipItem(
-                                label = "All",
-                                selected = filter == MediaFilter.ALL,
-                                onClick = { onFilterChange(MediaFilter.ALL) }
-                            )
-                        }
-                        item {
-                            FilterChipItem(
-                                label = "Photos",
-                                selected = filter == MediaFilter.PHOTOS,
-                                onClick = { onFilterChange(MediaFilter.PHOTOS) }
-                            )
-                        }
-                        item {
-                            FilterChipItem(
-                                label = "Videos",
-                                selected = filter == MediaFilter.VIDEOS,
-                                onClick = { onFilterChange(MediaFilter.VIDEOS) }
-                            )
-                        }
-                        item {
-                            FilterChipItem(
-                                label = "Locked",
-                                selected = filter == MediaFilter.LOCKED,
-                                onClick = { onFilterChange(MediaFilter.LOCKED) }
-                            )
-                        }
-                        item {
-                            // Date/Folder Filter Toggle Pill
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (isFilterPanelExpanded || dateFilter != DateFilterPeriod.ALL || folderFilter != null) BentoAccentSubtle else BentoSurface)
-                                    .border(1.dp, if (dateFilter != DateFilterPeriod.ALL || folderFilter != null) BentoAccent else BentoBorder, CircleShape)
-                                    .clickable { isFilterPanelExpanded = !isFilterPanelExpanded }
-                                    .padding(horizontal = 11.dp, vertical = 7.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.DateRange,
-                                        contentDescription = "Date & Folder Filter",
-                                        tint = if (dateFilter != DateFilterPeriod.ALL || folderFilter != null) BentoAccent else BentoTextSecondary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = if (dateFilter != DateFilterPeriod.ALL) dateFilter.label else "Filter",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (dateFilter != DateFilterPeriod.ALL || folderFilter != null) BentoAccent else BentoTextSecondary
-                                    )
-                                }
+                        LazyRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            item {
+                                FilterChipItem(
+                                    label = "All",
+                                    selected = filter == MediaFilter.ALL,
+                                    onClick = { onFilterChange(MediaFilter.ALL) }
+                                )
+                            }
+                            item {
+                                FilterChipItem(
+                                    label = "Photos",
+                                    selected = filter == MediaFilter.PHOTOS,
+                                    onClick = { onFilterChange(MediaFilter.PHOTOS) }
+                                )
+                            }
+                            item {
+                                FilterChipItem(
+                                    label = "Videos",
+                                    selected = filter == MediaFilter.VIDEOS,
+                                    onClick = { onFilterChange(MediaFilter.VIDEOS) }
+                                )
+                            }
+                            item {
+                                FilterChipItem(
+                                    label = "Locked",
+                                    selected = filter == MediaFilter.LOCKED,
+                                    onClick = { onFilterChange(MediaFilter.LOCKED) }
+                                )
                             }
                         }
-                        item {
-                            // Start Slideshow Pill
+
+                        Spacer(modifier = Modifier.width(6.dp))
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val hasExtraFilter = dateFilter != DateFilterPeriod.ALL || folderFilter != null
                             Box(
                                 modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isFilterPanelExpanded || hasExtraFilter) BentoAccentSubtle else BentoSurface)
+                                    .border(1.dp, if (hasExtraFilter) BentoAccent else BentoBorder, CircleShape)
+                                    .clickable { isFilterPanelExpanded = !isFilterPanelExpanded },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DateRange,
+                                    contentDescription = "Date & Folder Filter",
+                                    tint = if (isFilterPanelExpanded || hasExtraFilter) BentoAccent else BentoTextSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
                                     .clip(CircleShape)
                                     .background(BentoSurface)
                                     .border(1.dp, BentoBorder, CircleShape)
                                     .clickable { onStartSlideshow() }
-                                    .padding(horizontal = 11.dp, vertical = 7.dp)
-                                    .testTag("gallery_slideshow_button")
+                                    .testTag("gallery_slideshow_button"),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Slideshow,
-                                        contentDescription = "Slideshow",
-                                        tint = BentoAccent,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = "Slideshow",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = BentoTextPrimary
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.Slideshow,
+                                    contentDescription = "Slideshow",
+                                    tint = BentoAccent,
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
-                        }
-                        item {
-                            // Quick Multi-Select Pill
+
                             Box(
                                 modifier = Modifier
+                                    .size(34.dp)
                                     .clip(CircleShape)
                                     .background(BentoSurface)
                                     .border(1.dp, BentoBorder, CircleShape)
-                                    .clickable { onToggleSelectionMode(true) }
-                                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                                    .clickable { onToggleSelectionMode(true) },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.SelectAll,
-                                        contentDescription = "Select items",
-                                        tint = BentoTextSecondary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = "Select",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = BentoTextSecondary
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.SelectAll,
+                                    contentDescription = "Select items",
+                                    tint = BentoTextSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
                         }
                     }
@@ -706,13 +688,13 @@ fun MainGridScreen(
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
                     contentPadding = PaddingValues(
-                        start = 4.dp,
-                        end = 4.dp,
+                        start = 2.dp,
+                        end = 2.dp,
                         top = 2.dp,
                         bottom = if (isSelectionMode) selectionBottomPadding else bottomContentPadding
                     ),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("media_lazy_grid")

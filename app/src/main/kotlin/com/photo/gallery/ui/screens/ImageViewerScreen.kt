@@ -173,9 +173,13 @@ fun ImageViewerScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.7f))
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            colors = listOf(Color.Black.copy(alpha = 0.82f), Color.Black.copy(alpha = 0.35f), Color.Transparent)
+                        )
+                    )
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -307,7 +311,7 @@ fun ImageViewerScreen(
                         )
                         ViewerActionButton(
                             icon = Icons.Default.VisibilityOff,
-                            label = "Vault",
+                            label = "Hide",
                             tint = BentoAccent,
                             tag = "viewer_vault_button",
                             onClick = { onMoveToVault(currentItem) }
@@ -334,18 +338,9 @@ fun ImageViewerScreen(
 }
 
 /**
- * One pager page for a photo: pinch-to-zoom, pan (while zoomed), and swipe-down-to-dismiss.
- *
- * BUG FIX: the previous version wrapped the whole page in
- * androidx.compose.foundation.gestures.detectTransformGestures, which consumes EVERY
- * pointer movement it sees - including a plain single-finger horizontal swipe. That
- * meant the touch never reached the parent HorizontalPager at all, so swiping to the
- * next/previous photo silently did nothing (the pager's own drag detector was starved
- * of events). The fix uses a hand-rolled awaitEachGesture instead, which only
- * consumes touches when there are genuinely 2+ pointers down (an actual pinch) or the
- * photo is already zoomed in (so a one-finger drag should pan the zoomed image rather
- * than page-swipe). A one-finger drag while NOT zoomed in is left completely
- * un-consumed, so the pager sees it and swipes normally.
+ * One pager page for a photo: pinch-to-zoom, pan (while zoomed), and single-finger
+ * swipe-down-to-dismiss with live drag feedback (leaving horizontal drags unconsumed
+ * so the parent HorizontalPager swipes smoothly between adjacent items).
  */
 @Composable
 private fun PhotoPage(item: MediaItem, onTap: () -> Unit, onSwipeDownDismiss: () -> Unit) {
@@ -354,9 +349,16 @@ private fun PhotoPage(item: MediaItem, onTap: () -> Unit, onSwipeDownDismiss: ()
     var offsetX by remember(item.id) { mutableFloatStateOf(0f) }
     var offsetY by remember(item.id) { mutableFloatStateOf(0f) }
 
+    val dismissProgress = if (scale <= 1f && offsetY > 0f) {
+        (offsetY / 420f).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .background(Color.Black.copy(alpha = 1f - (dismissProgress * 0.65f)))
             .pointerInput(item.id) {
                 detectTapGestures(
                     onTap = { onTap() },
@@ -373,36 +375,62 @@ private fun PhotoPage(item: MediaItem, onTap: () -> Unit, onSwipeDownDismiss: ()
             }
             .pointerInput(item.id) {
                 awaitEachGesture {
-                    // Wait for the first finger down, then track the gesture manually so
-                    // we can decide per-event whether to consume it (see doc comment above).
                     awaitFirstDown(requireUnconsumed = false)
+                    var verticalDragLocked = false
+                    var dragChecked = false
                     do {
                         val event = awaitPointerEvent()
                         val zoomedIn = scale > 1f
                         val isPinch = event.changes.size > 1
 
                         if (isPinch || zoomedIn) {
-                            // Real pinch, or already zoomed in - this gesture belongs to
-                            // US, not the pager. Compute pan/zoom and consume the events.
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
-                            scale = (scale * zoomChange).coerceIn(0.8f, 5f)
+                            scale = (scale * zoomChange).coerceIn(0.85f, 5f)
                             if (scale > 1f) {
                                 offsetX += panChange.x
                                 offsetY += panChange.y
                             } else {
-                                offsetY += panChange.y
-                                if (offsetY > 300f) onSwipeDownDismiss()
+                                offsetX = 0f
+                                offsetY = (offsetY + panChange.y).coerceAtLeast(0f)
                             }
                             event.changes.forEach { it.consume() }
+                        } else if (event.changes.size == 1) {
+                            val change = event.changes.first()
+                            val dx = change.position.x - change.previousPosition.x
+                            val dy = change.position.y - change.previousPosition.y
+                            if (!dragChecked && (kotlin.math.abs(dx) > 6f || kotlin.math.abs(dy) > 6f)) {
+                                dragChecked = true
+                                // Only claim clearly downward single-finger drags; leave horizontal drags to HorizontalPager
+                                verticalDragLocked = dy > 0f && kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.4f
+                            }
+                            if (verticalDragLocked) {
+                                offsetY = (offsetY + dy).coerceAtLeast(0f)
+                                change.consume()
+                            }
                         }
-                        // else: single finger, not zoomed in - deliberately DON'T consume,
-                        // so the ancestor HorizontalPager receives this drag and can swipe.
                     } while (event.changes.any { it.pressed })
+
+                    if (scale < 1f) {
+                        scale = 1f
+                        offsetX = 0f
+                    }
+                    if (scale <= 1f) {
+                        if (offsetY > 220f) {
+                            onSwipeDownDismiss()
+                        } else {
+                            offsetY = 0f
+                        }
+                    }
                 }
             },
         contentAlignment = Alignment.Center
     ) {
+        val visualScale = if (scale <= 1f && dismissProgress > 0f) {
+            1f - (dismissProgress * 0.14f)
+        } else {
+            scale
+        }
         AsyncImage(
             model = ImageRequest.Builder(context)
                 .data(item.uri)
@@ -413,8 +441,8 @@ private fun PhotoPage(item: MediaItem, onTap: () -> Unit, onSwipeDownDismiss: ()
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer(
-                    scaleX = scale,
-                    scaleY = scale,
+                    scaleX = visualScale,
+                    scaleY = visualScale,
                     translationX = offsetX,
                     translationY = offsetY
                 )
